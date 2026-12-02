@@ -11,7 +11,8 @@ import com.cdp.codpattern.client.ClientMatchState;
 import com.cdp.codpattern.client.ClientModeObjectState;
 import com.cdp.codpattern.client.zombies.ClientZombiesState;
 import com.cdp.codpattern.client.zombies.ZombiesRarityDisplay;
-import com.cdp.codpattern.client.gui.overlay.TdmHudOverlay;
+import com.cdp.codpattern.client.gui.overlay.PlayerScreenEffects;
+import com.cdp.codpattern.client.gui.overlay.WeaponCardLayout;
 import com.cdp.codpattern.common.block.CodPatternBlockRegister;
 import com.cdp.codpattern.compat.tacz.TaczGatewayProvider;
 import com.cdp.codpattern.compat.tacz.client.TaczClientApi;
@@ -125,7 +126,7 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
         }
 
         Font font = Minecraft.getInstance().font;
-        TdmHudOverlay.INSTANCE.renderSharedPlayerScreenEffects(graphics, partialTick, screenWidth, screenHeight);
+        PlayerScreenEffects.render(graphics, partialTick, screenWidth, screenHeight, true);
         String phase = ClientZombiesState.phaseKey();
         if (isResultPhase(phase)) {
             clearIntermissionWaveAnnouncement();
@@ -970,7 +971,7 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
                 .isPresent();
     }
 
-    private static Optional<ZombiesWeaponPanelLayout.Placement> heldWeaponPanelLayout(
+    private static Optional<WeaponCardLayout.Placement> heldWeaponPanelLayout(
             Font font, HeldWeaponPanelData data, int screenWidth, int screenHeight) {
         int digitAdvance = 1;
         for (char digit = '0'; digit <= '9'; digit++) {
@@ -995,15 +996,15 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
             return;
         }
         HeldWeaponPanelData data = dataOptional.get();
-        Optional<ZombiesWeaponPanelLayout.Placement> placement =
+        Optional<WeaponCardLayout.Placement> placement =
                 heldWeaponPanelLayout(font, data, screenWidth, screenHeight);
         if (placement.isEmpty()) {
             return;
         }
-        ZombiesWeaponPanelLayout.Placement layout = placement.get();
+        WeaponCardLayout.Placement layout = placement.get();
         occupied.add(new ZombiesSodaHudLayout.Bounds((int) Math.floor(layout.left()), (int) Math.floor(layout.top()),
-                (int) Math.ceil(layout.left() + ZombiesWeaponPanelLayout.WIDTH * layout.scale()),
-                (int) Math.ceil(layout.top() + ZombiesWeaponPanelLayout.HEIGHT * layout.scale())));
+                (int) Math.ceil(layout.left() + WeaponCardLayout.WIDTH * layout.scale()),
+                (int) Math.ceil(layout.top() + WeaponCardLayout.HEIGHT * layout.scale())));
         float[] previousColor = RenderSystem.getShaderColor().clone();
         boolean previousBlend = GL11.glIsEnabled(GL11.GL_BLEND);
         graphics.flush();
@@ -1019,15 +1020,15 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
 
             if (data.hudTexture() != null) {
                 drawPanelTexture(graphics, data.hudTexture(),
-                        ZombiesWeaponPanelLayout.IMAGE_X, ZombiesWeaponPanelLayout.IMAGE_Y,
-                        ZombiesWeaponPanelLayout.IMAGE_WIDTH, ZombiesWeaponPanelLayout.IMAGE_HEIGHT);
+                        WeaponCardLayout.IMAGE_X, WeaponCardLayout.IMAGE_Y,
+                        WeaponCardLayout.IMAGE_WIDTH, WeaponCardLayout.IMAGE_HEIGHT);
             } else {
-                float iconSize = ZombiesWeaponPanelLayout.IMAGE_HEIGHT;
+                float iconSize = WeaponCardLayout.IMAGE_HEIGHT;
                 graphics.pose().pushPose();
                 try {
                     graphics.pose().translate(
-                            ZombiesWeaponPanelLayout.IMAGE_RIGHT - iconSize,
-                            ZombiesWeaponPanelLayout.IMAGE_Y, 0);
+                            WeaponCardLayout.IMAGE_RIGHT - iconSize,
+                            WeaponCardLayout.IMAGE_Y, 0);
                     graphics.pose().scale(iconSize / 16, iconSize / 16, 1);
                     graphics.renderItem(data.stack(), 0, 0);
                 } finally {
@@ -1038,14 +1039,14 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
             int currentColor = data.lowAmmo() ? TEXT_DANGER : TEXT_PRIMARY;
             drawScaledPanelString(graphics, font, data.currentAmmoText(),
                     layout.currentX(font.width(data.currentAmmoText())),
-                    ZombiesWeaponPanelLayout.CURRENT_Y, layout.currentScale(),
+                    WeaponCardLayout.CURRENT_Y, layout.currentScale(),
                     withAlpha(currentColor, HELD_PANEL_TEXT_ALPHA));
             drawScaledPanelString(graphics, font, data.reserveAmmoText(),
                     layout.reserveX(font.width(data.reserveAmmoText())),
                     layout.reserveY(), layout.reserveScale(), withAlpha(TEXT_PRIMARY, HELD_PANEL_TEXT_ALPHA));
 
             if (!data.upgradeRoman().isBlank()) {
-                float levelScale = layout.levelScale(font.width(data.upgradeRoman()));
+                float levelScale = ZombiesWeaponPanelLayout.levelScale(layout, font.width(data.upgradeRoman()));
                 drawScaledPanelString(graphics, font, data.upgradeRoman(),
                         ZombiesWeaponPanelLayout.LEVEL_X,
                         ZombiesWeaponPanelLayout.LEVEL_BOTTOM - layout.glyphHeight() * levelScale,
@@ -1054,10 +1055,10 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
             // Flush text before immediate texture drawing; the icon never follows the ammo string.
             graphics.flush();
             drawPanelTexture(graphics, fireModeTexture(data.fireMode()),
-                    ZombiesWeaponPanelLayout.ICON_X, ZombiesWeaponPanelLayout.ICON_Y,
-                    ZombiesWeaponPanelLayout.ICON_SIZE, ZombiesWeaponPanelLayout.ICON_SIZE);
-            graphics.fill(0, 0, Math.round(ZombiesWeaponPanelLayout.BORDER_WIDTH),
-                    Math.round(ZombiesWeaponPanelLayout.HEIGHT), HELD_PANEL_BORDER_COLOR);
+                    WeaponCardLayout.ICON_X, WeaponCardLayout.ICON_Y,
+                    WeaponCardLayout.ICON_SIZE, WeaponCardLayout.ICON_SIZE);
+            graphics.fill(0, 0, Math.round(WeaponCardLayout.BORDER_WIDTH),
+                    Math.round(WeaponCardLayout.HEIGHT), HELD_PANEL_BORDER_COLOR);
             graphics.flush();
         } finally {
             graphics.pose().popPose();
@@ -1079,9 +1080,9 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
         int blue = color & 255;
         // Top-left and bottom-left share alpha; only X changes the opacity.
         vertices.vertex(pose, 0, 0, 0).color(red, green, blue, HELD_PANEL_RARITY_ALPHA).endVertex();
-        vertices.vertex(pose, 0, ZombiesWeaponPanelLayout.HEIGHT, 0)
+        vertices.vertex(pose, 0, WeaponCardLayout.HEIGHT, 0)
                 .color(red, green, blue, HELD_PANEL_RARITY_ALPHA).endVertex();
-        vertices.vertex(pose, ZombiesWeaponPanelLayout.RARITY_FADE_END, ZombiesWeaponPanelLayout.HEIGHT, 0)
+        vertices.vertex(pose, ZombiesWeaponPanelLayout.RARITY_FADE_END, WeaponCardLayout.HEIGHT, 0)
                 .color(red, green, blue, 0).endVertex();
         vertices.vertex(pose, ZombiesWeaponPanelLayout.RARITY_FADE_END, 0, 0).color(red, green, blue, 0).endVertex();
         graphics.flush();
@@ -1265,7 +1266,7 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
 
     private static int playerStatusAvatarY(int screenHeight) {
         // Align the visible avatar frame with the weapon card's bottom edge at every GUI scale.
-        return Math.round(screenHeight - ZombiesWeaponPanelLayout.MARGIN)
+        return Math.round(screenHeight - WeaponCardLayout.MARGIN)
                 - PLAYER_STATUS_AVATAR_SIZE - PLAYER_STATUS_AVATAR_BORDER;
     }
 

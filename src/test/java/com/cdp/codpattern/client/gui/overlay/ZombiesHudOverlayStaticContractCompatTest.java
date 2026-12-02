@@ -92,7 +92,7 @@ public final class ZombiesHudOverlayStaticContractCompatTest {
                 "TaCZ suppression must use the same drawable layout as rendering");
         requireContains(overlay, "heldWeaponPanelLayout(font, data, screenWidth, screenHeight)",
                 "card rendering must use the shared viewport and typography layout");
-        requireContains(overlay, "ZombiesWeaponPanelLayout.ICON_X, ZombiesWeaponPanelLayout.ICON_Y",
+        requireContains(overlay, "WeaponCardLayout.ICON_X, WeaponCardLayout.ICON_Y",
                 "fire-mode icon must have a stable anchor independent of ammunition text");
         requireContains(overlay, "ZombiesWeaponItemStackService.TAG_RARITY_ID",
                 "held weapon panel must read the explicit zombies rarity tag");
@@ -110,7 +110,7 @@ public final class ZombiesHudOverlayStaticContractCompatTest {
                 "full texture must map to the layout's display size");
         requireContains(overlay, "HELD_PANEL_TEXT_ALPHA = 242",
                 "ammo must retain the improved 95 percent opacity");
-        requireContains(overlay, "ZombiesWeaponPanelLayout.IMAGE_RIGHT - iconSize",
+        requireContains(overlay, "WeaponCardLayout.IMAGE_RIGHT - iconSize",
                 "fallback item must preserve the full-image right anchor");
         requireContains(overlay, "layout.currentX(font.width(data.currentAmmoText()))",
                 "magazine must use the tested visible-ink right alignment");

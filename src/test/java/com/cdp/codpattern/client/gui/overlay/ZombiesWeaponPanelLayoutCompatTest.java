@@ -1,26 +1,28 @@
 package com.cdp.codpattern.client.gui.overlay.zombies;
 
+import com.cdp.codpattern.client.gui.overlay.WeaponCardLayout;
+
 /** Geometry checks need no Minecraft bootstrap or graphics context. */
 public final class ZombiesWeaponPanelLayoutCompatTest {
     public static void main(String[] args) {
-        near(ZombiesWeaponPanelLayout.WIDTH, 246, "card width must not grow");
-        near(ZombiesWeaponPanelLayout.HEIGHT, 156.0F * 240 / 586, "card height must not grow");
-        near(ZombiesWeaponPanelLayout.IMAGE_X + ZombiesWeaponPanelLayout.IMAGE_WIDTH,
+        near(WeaponCardLayout.WIDTH, 246, "card width must not grow");
+        near(WeaponCardLayout.HEIGHT, 156.0F * 240 / 586, "card height must not grow");
+        near(WeaponCardLayout.IMAGE_X + WeaponCardLayout.IMAGE_WIDTH,
                 384.0F * 240 / 586, "full-image right edge moved");
-        near(ZombiesWeaponPanelLayout.IMAGE_Y + ZombiesWeaponPanelLayout.IMAGE_HEIGHT / 2,
+        near(WeaponCardLayout.IMAGE_Y + WeaponCardLayout.IMAGE_HEIGHT / 2,
                 77.0F * 240 / 586, "full-image vertical center moved");
-        near(ZombiesWeaponPanelLayout.IMAGE_WIDTH / ZombiesWeaponPanelLayout.IMAGE_HEIGHT,
+        near(WeaponCardLayout.IMAGE_WIDTH / WeaponCardLayout.IMAGE_HEIGHT,
                 3, "gun image aspect ratio changed");
-        near(ZombiesWeaponPanelLayout.IMAGE_WIDTH / (384.0F * 240 / 586),
+        near(WeaponCardLayout.IMAGE_WIDTH / (384.0F * 240 / 586),
                 0.94F, "gun image should shrink by 6 percent");
-        require(ZombiesWeaponPanelLayout.IMAGE_X > ZombiesWeaponPanelLayout.BORDER_WIDTH,
+        require(WeaponCardLayout.IMAGE_X > WeaponCardLayout.BORDER_WIDTH,
                 "gun image must leave space after the left bar");
-        require(ZombiesWeaponPanelLayout.ICON_X >= ZombiesWeaponPanelLayout.IMAGE_RIGHT,
+        require(WeaponCardLayout.ICON_X >= WeaponCardLayout.IMAGE_RIGHT,
                 "mode icon overlaps gun image");
-        near(ZombiesWeaponPanelLayout.ICON_X + ZombiesWeaponPanelLayout.ICON_SIZE
-                        + ZombiesWeaponPanelLayout.RESERVE_ICON_GAP,
-                ZombiesWeaponPanelLayout.RESERVE_LEFT, "mode icon gap does not match reserved field");
-        near(ZombiesWeaponPanelLayout.RARITY_FADE_END / ZombiesWeaponPanelLayout.WIDTH,
+        near(WeaponCardLayout.ICON_X + WeaponCardLayout.ICON_SIZE
+                        + WeaponCardLayout.RESERVE_ICON_GAP,
+                WeaponCardLayout.RESERVE_LEFT, "mode icon gap does not match reserved field");
+        near(ZombiesWeaponPanelLayout.RARITY_FADE_END / WeaponCardLayout.WIDTH,
                 0.80F, "rarity must fade before the right edge");
         for (int width : new int[]{800, 1024, 1280, 1920, 2560, 3840}) {
             int height = width * 9 / 16;
@@ -30,8 +32,8 @@ public final class ZombiesWeaponPanelLayoutCompatTest {
                 int guiHeight = height / guiScale;
                 var layout = ZombiesWeaponPanelLayout.create(guiWidth, guiHeight, 2.0F / guiScale,
                         9, 6, 3, 4).orElseThrow();
-                float cardWidth = ZombiesWeaponPanelLayout.WIDTH * layout.scale();
-                float cardHeight = ZombiesWeaponPanelLayout.HEIGHT * layout.scale();
+                float cardWidth = WeaponCardLayout.WIDTH * layout.scale();
+                float cardHeight = WeaponCardLayout.HEIGHT * layout.scale();
                 require(cardWidth <= guiWidth * 0.30F + 0.01F, "card exceeds 30% viewport width");
                 require(cardHeight <= guiHeight * 0.20F + 0.01F, "card exceeds 20% viewport height");
                 require(layout.left() >= 0 && layout.top() >= 0, "card outside viewport");
@@ -48,8 +50,8 @@ public final class ZombiesWeaponPanelLayoutCompatTest {
         var normal = ZombiesWeaponPanelLayout.create(1920, 1080, 2, 9, 6, 3, 4).orElseThrow();
         near(normal.glyphHeight() * normal.currentScale(), 67.2F * 240 / 586,
                 "normal magazine is unnecessarily shrunk");
-        near(ZombiesWeaponPanelLayout.AMMO_RIGHT - 4 * 6 * normal.reserveScale(),
-                ZombiesWeaponPanelLayout.RESERVE_LEFT, "normal reserve does not fill reserved field");
+        near(WeaponCardLayout.AMMO_RIGHT - 4 * 6 * normal.reserveScale(),
+                WeaponCardLayout.RESERVE_LEFT, "normal reserve does not fill reserved field");
         for (int digits = 4; digits <= 10; digits++) {
             var overflow = ZombiesWeaponPanelLayout.create(1920, 1080, 2, 9, 6,
                     digits, digits).orElseThrow();
@@ -70,27 +72,27 @@ public final class ZombiesWeaponPanelLayoutCompatTest {
         System.out.println("PASS zombies weapon panel layout: compact viewports, GUI scales, ink alignment, 8:3 ratio, overflow and fallback");
     }
 
-    private static void checkAmmoBounds(ZombiesWeaponPanelLayout.Placement layout,
+    private static void checkAmmoBounds(WeaponCardLayout.Placement layout,
                                          int currentDigits, int reserveDigits, int advance) {
         near(layout.currentScale() / layout.reserveScale(), 8.0F / 3, "ammo height ratio");
         float currentLeft = layout.currentX(currentDigits * advance);
         float reserveLeft = layout.reserveX(reserveDigits * advance);
-        require(currentLeft >= ZombiesWeaponPanelLayout.AMMO_LEFT - 0.01F, "magazine overlaps gun");
-        require(reserveLeft >= ZombiesWeaponPanelLayout.RESERVE_LEFT - 0.01F, "reserve overlaps icon");
-        require(ZombiesWeaponPanelLayout.CURRENT_Y + layout.glyphHeight() * layout.currentScale()
+        require(currentLeft >= WeaponCardLayout.AMMO_LEFT - 0.01F, "magazine overlaps gun");
+        require(reserveLeft >= WeaponCardLayout.RESERVE_LEFT - 0.01F, "reserve overlaps icon");
+        require(WeaponCardLayout.CURRENT_Y + layout.glyphHeight() * layout.currentScale()
                         < layout.reserveY(), "ammo rows overlap");
         near(layout.reserveY() + layout.glyphHeight() * layout.reserveScale() / 2,
-                ZombiesWeaponPanelLayout.ICON_Y + ZombiesWeaponPanelLayout.ICON_SIZE / 2,
+                WeaponCardLayout.ICON_Y + WeaponCardLayout.ICON_SIZE / 2,
                 "reserve is not centered with mode icon");
-        float longLevelScale = layout.levelScale(2000);
+        float longLevelScale = ZombiesWeaponPanelLayout.levelScale(layout, 2000);
         require(ZombiesWeaponPanelLayout.LEVEL_X + 2000 * longLevelScale
-                < ZombiesWeaponPanelLayout.IMAGE_RIGHT, "long level overlaps ammo region");
+                < WeaponCardLayout.IMAGE_RIGHT, "long level overlaps ammo region");
         if (advance == 6) {
             checkDefaultDigitInkBounds(layout, currentDigits, reserveDigits);
         }
     }
 
-    private static void checkDefaultDigitInkBounds(ZombiesWeaponPanelLayout.Placement layout,
+    private static void checkDefaultDigitInkBounds(WeaponCardLayout.Placement layout,
                                                    int currentDigits, int reserveDigits) {
         // Fixture verified against Minecraft 1.20.1 ascii.png and BitmapProvider:
         // all digits 0..9 have ink [0,5) x [0,7), advance 6, and drawString top offset 0.
@@ -98,14 +100,14 @@ public final class ZombiesWeaponPanelLayoutCompatTest {
         float reserveInkWidth = (reserveDigits - 1) * 6 + 5;
         float currentRight = layout.currentX(currentDigits * 6) + currentInkWidth * layout.currentScale();
         float reserveRight = layout.reserveX(reserveDigits * 6) + reserveInkWidth * layout.reserveScale();
-        near(currentRight, ZombiesWeaponPanelLayout.AMMO_RIGHT, "magazine ink right edge misses anchor");
+        near(currentRight, WeaponCardLayout.AMMO_RIGHT, "magazine ink right edge misses anchor");
         near(reserveRight, currentRight, "magazine and reserve ink right edges differ");
         near(layout.reserveY() + 7 * layout.reserveScale() / 2,
-                ZombiesWeaponPanelLayout.ICON_Y + ZombiesWeaponPanelLayout.ICON_SIZE / 2,
+                WeaponCardLayout.ICON_Y + WeaponCardLayout.ICON_SIZE / 2,
                 "reserve ink is not vertically centered with mode icon");
-        require(ZombiesWeaponPanelLayout.CURRENT_Y + 7 * layout.currentScale() < layout.reserveY(),
+        require(WeaponCardLayout.CURRENT_Y + 7 * layout.currentScale() < layout.reserveY(),
                 "actual digit ink rows overlap");
-        require(layout.reserveY() + 7 * layout.reserveScale() + 0.5F < ZombiesWeaponPanelLayout.HEIGHT,
+        require(layout.reserveY() + 7 * layout.reserveScale() + 0.5F < WeaponCardLayout.HEIGHT,
                 "reserve ink or shadow exceeds card bottom");
     }
 

@@ -77,8 +77,8 @@ public final class ZombiesRoomLobbyFlowStaticContractCompatTest {
         requireNotContains(beforeCleanup, "preparePostGameTeleportPending(context);",
                 "mode cleanup must leave basic offline recovery to the shared durable ledger");
         requireContains(methodBody(zombiesMap, "private void runCleanup(String reason)"),
-                "termination().finishNormally(this);",
-                "normal cleanup must use the same core termination and recovery coordinator");
+                "service.finish(this, generation, reason)",
+                "cleanup must preserve the mode's reason and the current protected generation");
         requireContains(zombiesMap, "runtimeState.phase().allowsPurchases()",
                 "object interactions should be phase-gated by the zombies runtime phase");
 

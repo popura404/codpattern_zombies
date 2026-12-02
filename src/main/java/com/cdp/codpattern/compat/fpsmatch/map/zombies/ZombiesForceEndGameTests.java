@@ -43,7 +43,11 @@ public final class ZombiesForceEndGameTests {
             var room = map.roomId();
             try {
                 service.begin(room,List.of(),null);
-                map.runtimeState().transitionTo(phase);
+                if (phase == ZombiesGamePhase.FAILED) {
+                    map.lifecycleRuntime().fail(com.cdp.codpattern.app.zombies.service.ZombiesErrorCode.PLAYER_DEAD);
+                } else {
+                    map.runtimeState().transitionTo(phase);
+                }
                 map.isStart = phase.isRoundRunning();
                 var mob = EntityType.ZOMBIE.create(level);
                 mob.moveTo(helper.absolutePos(BlockPos.ZERO).getCenter());
@@ -52,6 +56,10 @@ public final class ZombiesForceEndGameTests {
                 var generation=service.generation(room);
                 var result=MapManagementService.forceEnd(level.getServer().createCommandSourceStack(),room,generation);
                 helper.assertTrue(result.outcome()==ForceEndCoordinator.Outcome.COMPLETED, phase+" failed: "+result.failures());
+                var ending = service.terminationContext(room).orElseThrow();
+                helper.assertTrue((phase == ZombiesGamePhase.FAILED ? "FAILED" : "ADMIN_FORCE_END").equals(ending.reason()),
+                        phase + " must retain the original result or administrator cause");
+                helper.assertTrue("ADMIN_FORCE_END".equals(ending.cleanupReason()), phase + " must record cancellation");
                 helper.assertTrue(map.runtimeState().phase()==ZombiesGamePhase.WAITING && !map.isStart, phase+" must reset mode state");
                 helper.assertTrue(mob.isRemoved() && !service.hasLease(room), phase+" must reclaim entities and occupancy");
                 var duplicate=service.forceEnd(level.getServer().createCommandSourceStack(),room,generation);

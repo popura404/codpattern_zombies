@@ -29,6 +29,14 @@ public final class ZombiesStartVoteService implements VoteControlPort {
             return DEFAULT_TIMEOUT_TICKS;
         }
 
+        /** Protect the frozen roster and obtain its start request after local admission succeeds. */
+        default boolean admitStart(Set<UUID> members) {
+            return true;
+        }
+
+        default void onVoteCleared() {
+        }
+
         default void onVoteStarted(VoteSnapshot snapshot) {
         }
 
@@ -179,6 +187,9 @@ public final class ZombiesStartVoteService implements VoteControlPort {
                             RoomVoteEngine.FailureReason.PLAYERS_NOT_READY);
                 }
             }
+            if (!hooks.admitStart(members)) {
+                return RoomVoteEngine.StartDecision.rejected(RoomVoteEngine.FailureReason.NOT_WAITING);
+            }
             return RoomVoteEngine.StartDecision.accepted(members);
         }
 
@@ -252,6 +263,7 @@ public final class ZombiesStartVoteService implements VoteControlPort {
 
         @Override
         public void onCleared(boolean hadActiveVote) {
+            if (hadActiveVote) hooks.onVoteCleared();
             hooks.markRoomListDirty();
         }
     }

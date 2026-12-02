@@ -246,6 +246,23 @@ final class ZombiesRoomHandleFactory {
         }
 
         @Override
+        public boolean onMemberDisconnected(ServerPlayer player, UUID generation) {
+            if (isCurrentGeneration(player, generation)) map.onPlayerLoggedOut(player);
+            return true;
+        }
+
+        @Override
+        public boolean onMemberReconnected(ServerPlayer player, UUID generation) {
+            if (isCurrentGeneration(player, generation)) map.onPlayerLoggedIn(player);
+            return true;
+        }
+
+        private boolean isCurrentGeneration(ServerPlayer player, UUID generation) {
+            var service = com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService.get(player.server);
+            return !service.blocked(roomId()) && service.existingGeneration(roomId()).filter(generation::equals).isPresent();
+        }
+
+        @Override
         public void initializeReadyState(ServerPlayer player) {
             map.readyService().initializeReadyState(player);
         }

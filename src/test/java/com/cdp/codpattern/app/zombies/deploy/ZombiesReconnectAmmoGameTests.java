@@ -243,7 +243,10 @@ public final class ZombiesReconnectAmmoGameTests {
             try (var fixture = new RosterFixture(helper)) {
                 if (spectating) fixture.runtime.markDeadSpectating();
                 fixture.markers.writeActiveRoundMarker(fixture.original, fixture.room, Optional.empty());
-                fixture.map.onPlayerLoggedOut(fixture.original);
+                var service = com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService.get(helper.getLevel().getServer());
+                UUID generation = service.generation(fixture.room);
+                var members = fixture.map.roomHandle().lifecyclePort();
+                require(members.onMemberDisconnected(fixture.original, generation), "Mode retains this disconnected survivor");
                 fixture.returned.load(fixture.original.saveWithoutId(new CompoundTag()));
                 fixture.registerOnline(fixture.returned);
                 fixture.map.getMapTeams().removePlayer(fixture.original.getUUID());
@@ -259,7 +262,9 @@ public final class ZombiesReconnectAmmoGameTests {
                 // The ordinary FPSM login hook can run after contributor recovery. It must also
                 // independently bootstrap a cleared client, even when the roster did not change.
                 fixture.clearPackets();
-                fixture.map.onPlayerLoggedIn(fixture.returned);
+                require(members.onMemberReconnected(fixture.returned, UUID.randomUUID()), "Stale callback consumed");
+                require(fixture.returnedPackets.rosters.isEmpty(), "Previous generation cannot publish a roster");
+                require(members.onMemberReconnected(fixture.returned, generation), "Mode handles reconnect");
                 fixture.assertReturningRoster(spectating, "ordinary login after recovery");
                 require(fixture.peerPackets.rosters.isEmpty(),
                         "Ordinary login resync is also restricted to the returning connection");

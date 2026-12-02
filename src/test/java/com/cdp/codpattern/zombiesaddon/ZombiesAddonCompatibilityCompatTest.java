@@ -8,7 +8,7 @@ import java.nio.file.Path;
 import java.util.Properties;
 
 public final class ZombiesAddonCompatibilityCompatTest {
-    private static final String ADDON_VERSION = "0.2.4b";
+    private static final String ADDON_VERSION = "test-version";
 
     private ZombiesAddonCompatibilityCompatTest() {
     }
@@ -51,11 +51,16 @@ public final class ZombiesAddonCompatibilityCompatTest {
         }
         String metadata = read(addonRoot.resolve("src/main/resources/META-INF/mods.toml"));
 
-        require(ADDON_VERSION.equals(properties.getProperty("mod_version")),
-                "addon project version must be " + ADDON_VERSION);
+        String packaged = read(addonRoot.resolve("build/resources/main/META-INF/mods.toml"));
+        String addonVersion = properties.getProperty("mod_version", "");
+        require(!addonVersion.isBlank() && packaged.contains("version=\"" + addonVersion + "\""),
+                "packaged addon metadata must advertise the current project version");
         String mainVersion = properties.getProperty("codpattern_version", "");
-        require(!mainVersion.isBlank()
-                        && ("[" + mainVersion + ",)").equals(properties.getProperty("codpattern_version_range")),
+        String range = properties.getProperty("codpattern_version_range");
+        require(new org.apache.maven.artifact.versioning.ComparableVersion(mainVersion)
+                        .compareTo(new org.apache.maven.artifact.versioning.ComparableVersion("0.9.11b")) >= 0
+                        && ("[" + mainVersion + ",)").equals(range)
+                        && packaged.contains("versionRange=\"" + range + "\""),
                 "main compatibility must start at the independently pinned published main version");
         require(metadata.contains("versionRange=\"${codpattern_version_range}\""),
                 "main dependency must use its independent compatibility range");

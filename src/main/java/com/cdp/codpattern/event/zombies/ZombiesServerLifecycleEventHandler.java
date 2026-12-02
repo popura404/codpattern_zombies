@@ -68,7 +68,7 @@ public final class ZombiesServerLifecycleEventHandler {
 
         @Override
         public void cleanupForServerStopping() {
-            map.resetGame();
+            map.finishForServerStopping();
         }
     }
 }

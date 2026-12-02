@@ -219,9 +219,8 @@ public final class ZombiesDeployObjectEditorCompatTest {
                 fields(ZombiesDeployFieldSchema.BARRIER,
                         "objectId", "barrier-2-a",
                         "group", "2",
-                        "cost", "750",
+                        "entryId", "1",
                         "blocksPlayersOnly", "true",
-                        "requiredItem", "minecraft:tripwire_hook{CustomModelData:1}",
                         "areaFromX", "5",
                         "areaFromY", "64",
                         "areaFromZ", "5",
@@ -235,17 +234,15 @@ public final class ZombiesDeployObjectEditorCompatTest {
         requireSuccess(add, "barrier add should succeed");
         require(add.selectedIndex() == 0, "barrier add should select inserted object");
         ZombiesBarrierData added = only(add.objects().barriers(), "added barrier");
-        requireBarrier(added, "barrier-2-a", 2, 750, true,
+        requireBarrier(added, "barrier-2-a", 2, -1, true,
                 new BlockPos(5, 64, 5), new BlockPos(7, 66, 5), new BlockPos(6, 65, 4));
-        require(added.requiredItem().contains("id:\"minecraft:tripwire_hook\"")
-                        && added.requiredItem().contains("Count:1b")
-                        && added.requiredItem().contains("CustomModelData:1"),
-                "barrier add should normalize required item to count-one ItemStack SNBT");
+        require(added.entryId() == 1 && added.requiredItem().isEmpty(),
+                "barrier add stores its configured rule binding");
 
         Map<String, String> updateFields = new LinkedHashMap<>(add.fields());
         updateFields.put("objectId", "barrier-3-a");
         updateFields.put("group", "3");
-        updateFields.put("cost", "950");
+        updateFields.put("entryId", "2");
         updateFields.put("blocksPlayersOnly", "false");
         updateFields.put("areaToZ", "8");
         ZombiesDeployObjectEditor.EditResult update = edit(
@@ -257,10 +254,9 @@ public final class ZombiesDeployObjectEditorCompatTest {
 
         requireSuccess(update, "barrier update should succeed");
         ZombiesBarrierData updated = only(update.objects().barriers(), "updated barrier");
-        requireBarrier(updated, "barrier-3-a", 3, 950, false,
+        requireBarrier(updated, "barrier-3-a", 3, -1, false,
                 new BlockPos(5, 64, 5), new BlockPos(7, 66, 8), new BlockPos(6, 65, 4));
-        require(added.requiredItem().equals(updated.requiredItem()),
-                "barrier update should preserve normalized required item");
+        require(updated.entryId() == 2 && updated.requiredItem().isEmpty(), "update changes the rule binding");
 
         ZombiesDeployObjectEditor.EditResult duplicate = edit(
                 update.objects(),
@@ -275,8 +271,7 @@ public final class ZombiesDeployObjectEditorCompatTest {
                 "barrier duplicate should generate non-conflicting object id");
         require(duplicate.objects().barriers().get(1).areaTo().equals(new BlockPos(7, 66, 8)),
                 "barrier duplicate should preserve area bounds");
-        require(updated.requiredItem().equals(duplicate.objects().barriers().get(1).requiredItem()),
-                "barrier duplicate should preserve required item");
+        require(duplicate.objects().barriers().get(1).entryId() == updated.entryId(), "duplicate preserves the rule binding");
 
         Map<String, String> invalidFields = new LinkedHashMap<>(add.fields());
         invalidFields.put("requiredItem", "minecraft:not_a_real_item");
@@ -286,7 +281,7 @@ public final class ZombiesDeployObjectEditorCompatTest {
                 ZombiesDeployFieldSchema.BARRIER,
                 0,
                 invalidFields);
-        requireFailure(invalid, "field.invalid_item", "invalid barrier required item should fail save");
+        requireFailure(invalid, "field.barrier_rules_file_only", "required item edits belong in barrier_groups.json");
         require(invalid.objects() == add.objects(), "invalid required item should not mutate objects");
     }
 

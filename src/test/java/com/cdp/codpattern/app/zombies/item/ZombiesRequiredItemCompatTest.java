@@ -1,7 +1,9 @@
 package com.cdp.codpattern.app.zombies.item;
 
 import com.cdp.codpattern.app.zombies.map.object.ZombiesBarrierData;
+import com.cdp.codpattern.config.zombies.ZombiesBarrierGroupsConfig;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonPrimitive;
 import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import net.minecraft.SharedConstants;
@@ -12,6 +14,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
 import java.lang.reflect.Field;
+import java.nio.file.Files;
 
 public final class ZombiesRequiredItemCompatTest {
     private ZombiesRequiredItemCompatTest() {
@@ -24,12 +27,12 @@ public final class ZombiesRequiredItemCompatTest {
         bootstrapFlag.setBoolean(null, true);
         require(!BuiltInRegistries.REGISTRY.keySet().isEmpty(), "built-in registries must initialize");
         require(Items.DIAMOND != Items.AIR, "vanilla item constants must initialize");
-        codecKeepsOldMapsCompatibleAndRoundTripsRequiredItem();
+        legacyMapsDecodeRequiredItemsAndNewMapsResolveThemFromRules();
         parserAcceptsSupportedFormatsAndRejectsInvalidInput();
         matchingRequiresExactItemAndFullNbtButIgnoresCount();
     }
 
-    private static void codecKeepsOldMapsCompatibleAndRoundTripsRequiredItem() {
+    private static void legacyMapsDecodeRequiredItemsAndNewMapsResolveThemFromRules() throws Exception {
         String base = """
                 {"objectId":"barrier-1","group":2,"cost":750,"blocksPlayersOnly":true,
                  "dimension":"minecraft:overworld","areaFrom":[0,64,0],"areaTo":[0,66,0],
@@ -42,7 +45,7 @@ public final class ZombiesRequiredItemCompatTest {
         ZombiesBarrierData newData = decode(base.formatted(",\"requiredItem\":\""
                 + required.replace("\"", "\\\"") + "\""));
         require(required.equals(newData.requiredItem()), "new barrier JSON must decode requiredItem");
-        JsonElement encoded = ZombiesBarrierData.CODEC.encodeStart(JsonOps.INSTANCE, newData)
+        JsonElement encoded = ZombiesBarrierData.CODEC.encodeStart(JsonOps.INSTANCE, newData.withEntryId(1))
                 .getOrThrow(false, error -> {
                     throw new AssertionError("barrier encode failed: " + error);
                 });
@@ -50,7 +53,23 @@ public final class ZombiesRequiredItemCompatTest {
                 .getOrThrow(false, error -> {
                     throw new AssertionError("barrier re-decode failed: " + error);
                 });
-        require(required.equals(roundTripped.requiredItem()), "requiredItem must survive codec round trip");
+        require(!encoded.getAsJsonObject().has("requiredItem") && roundTripped.requiredItem().isEmpty(),
+                "Geometry stores the group/entry binding independently of the requirement");
+        var directory = Files.createTempDirectory("zombies-required-item-");
+        var file = directory.resolve(ZombiesBarrierGroupsConfig.FILE_NAME);
+        try {
+            String rules = """
+                    {"schemaVersion":2,"groups":{"2":{"entries":{"1":{"cost":750,"requiredItem":%s}}}}}
+                    """.formatted(new JsonPrimitive(required));
+            Files.writeString(file, rules);
+            var loaded = ZombiesBarrierGroupsConfig.load(file);
+            require(loaded.errors().isEmpty() && required.equals(loaded.resolve(roundTripped).requiredItem()),
+                    "Reloaded geometry and barrier_groups.json must recover the exact SNBT requirement");
+            require(rules.equals(Files.readString(file)), "Loading preserves the configured requirement on disk");
+        } finally {
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(directory);
+        }
     }
 
     private static ZombiesBarrierData decode(String json) {

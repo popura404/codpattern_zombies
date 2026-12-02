@@ -5,6 +5,7 @@ import com.cdp.codpattern.app.match.ModeRoomHandle;
 import com.cdp.codpattern.app.match.model.ModePlayerValue;
 import com.cdp.codpattern.app.match.model.RoomId;
 import com.cdp.codpattern.app.match.runtime.ModeEntityOwnershipRegistry;
+import com.cdp.codpattern.app.match.runtime.RoomStartCoordinator;
 import com.cdp.codpattern.app.tdm.service.CombatRegenService;
 import com.cdp.codpattern.app.zombies.map.ZombiesMapObjects;
 import com.cdp.codpattern.app.zombies.map.ZombiesMapSnapshot;
@@ -290,7 +291,7 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
             // Administrator cancellation deliberately has no victory/defeat settlement.
             public com.cdp.codpattern.app.match.model.result.ModeOperationResult<Void> cleanup(
                     com.cdp.codpattern.app.match.runtime.termination.ForceEndContext context) {
-                var result = cleanupService.cleanup(roomId, context.reason(), ZombiesMap.this::levelForDimension);
+                var result = cleanupService.cleanup(roomId, context.cleanupReason(), ZombiesMap.this::levelForDimension);
                 if (!result.success()) throw new IllegalStateException(result.logMessage());
                 mobRecycleService.reset();
                 mobSpawnService.resetNavigationRuntime();
@@ -304,8 +305,10 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
         return com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService.get(getServerLevel().getServer());
     }
 
-    private void beginAttempt(Collection<UUID> members) {
-        termination().begin(roomId, members, matchEndTeleportPoint.orElse(null));
+    private Optional<RoomStartCoordinator.Request> requestStart(Collection<UUID> members) {
+        var service = termination();
+        UUID generation = service.begin(roomId, members, matchEndTeleportPoint.orElse(null));
+        return service.starts().request(roomId, generation);
     }
 
     @Override
@@ -328,12 +331,17 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
 
     @Override
     public void startGame() {
-        if (!com.cdp.codpattern.config.storage.ServerMapStorage.canUse(getGameType())) return;
-        startGame(survivorPlayerIds());
+        if (!com.cdp.codpattern.config.storage.ServerMapStorage.canUse(getGameType()) || recoveryBlocked() || isStart) return;
+        var members = survivorPlayerIdList();
+        if (members.isEmpty()) return;
+        requestStart(members).ifPresent(request -> {
+            startVoteService.clearActiveVoteSession();
+            termination().starts().confirm(request, () -> deploy(members));
+        });
     }
 
-    private void startGame(Collection<UUID> memberSnapshot) {
-        if (recoveryBlocked()) return;
+    private boolean deploy(Collection<UUID> memberSnapshot) {
+        if (recoveryBlocked() || isStart) return false;
         MinecraftServer server = getServerLevel().getServer();
         List<UUID> members = normalizeStartMembers(memberSnapshot);
         if (server == null || members.isEmpty()) {
@@ -341,10 +349,9 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
             clearFrozenObjectsAndResetRuntime();
             lifecycleRuntime.cancelStartVote();
             markRoomListDirty();
-            return;
+            return false;
         }
 
-        beginAttempt(members);
         loadStartupConfigs(server);
         loadWaveTextConfig(server);
         reconcileActiveMobCounter();
@@ -366,11 +373,13 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
                         List.of(new ZombiesStartupMapParticipant())));
         if (!startupResult.success()) {
             notifyStartupFailure(startupResult);
-            runCleanup("startup_failed");
+            runCleanup("START_FAILED");
             clearFrozenObjectsAndResetRuntime();
             lifecycleRuntime.cancelStartVote();
             markRoomListDirty();
+            return false;
         }
+        return true;
     }
 
     @Override
@@ -386,6 +395,10 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
     @Override
     public void resetGame() {
         runCleanup("reset");
+    }
+
+    public void finishForServerStopping() {
+        runCleanup("SERVER_STOPPING");
     }
 
     @Override
@@ -1041,7 +1054,8 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
     }
 
     private void runCleanup(String reason) {
-        termination().finishNormally(this);
+        var service = termination();
+        service.existingGeneration(roomId).ifPresent(generation -> service.finish(this, generation, reason));
     }
 
     private void reconcileActiveMobCounter() {
@@ -1371,6 +1385,9 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
     }
 
     private final class ZombiesStartVoteHooks implements ZombiesStartVoteService.Hooks {
+        private RoomStartCoordinator.Request request;
+        private long voteId;
+
         @Override
         public Collection<UUID> currentMembers() {
             return onlineSurvivorPlayerIds();
@@ -1402,15 +1419,30 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
         }
 
         @Override
+        public boolean admitStart(Set<UUID> members) {
+            request = requestStart(members).orElse(null);
+            return request != null;
+        }
+
+        @Override
         public void onVoteStarted(ZombiesStartVoteService.VoteSnapshot snapshot) {
-            beginAttempt(snapshot.members());
+            voteId = snapshot.voteId();
             lifecycleRuntime.beginStartVote();
             sendVoteDialog(snapshot);
         }
 
         @Override
         public void onVotePassed(ZombiesStartVoteService.VoteSnapshot snapshot) {
-            startGame(snapshot == null ? survivorPlayerIds() : snapshot.members());
+            if (request == null || voteId != snapshot.voteId()) return;
+            var approved = request;
+            request = null;
+            termination().starts().confirm(approved, () -> deploy(snapshot.members()));
+        }
+
+        @Override
+        public void onVoteCleared() {
+            if (request != null) termination().starts().cancel(request);
+            request = null;
         }
 
         @Override
@@ -1422,6 +1454,8 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
 
         @Override
         public void onVoteFailed(ZombiesStartVoteService.VoteSnapshot snapshot, ZombiesStartVoteService.FailureReason reason) {
+            if (request == null || voteId != snapshot.voteId()) return;
+            onVoteCleared();
             notifySurvivors(Component.translatable(
                     "message.codpattern.zombies.vote.failed",
                     voteFailureReasonMessage(reason)));
@@ -1691,6 +1725,11 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
         @Override
         public ZombiesServiceResult<Void> onEnter(com.cdp.codpattern.app.zombies.runtime.ZombiesPhaseTransitionContext context) {
             if (recoveryBlocked()) return ZombiesServiceResult.ok();
+            if (runtimeState.phase() == ZombiesGamePhase.VICTORY || runtimeState.phase() == ZombiesGamePhase.FAILED) {
+                var service = termination();
+                service.existingGeneration(roomId).ifPresent(generation ->
+                        service.beginResult(roomId, generation, runtimeState.phaseKey()));
+            }
             if (runtimeState.phase() == ZombiesGamePhase.INTERMISSION) {
                 objectStateStore.refreshWeaponWallOffersForWave(
                         runtimeObjects().weaponWalls(),

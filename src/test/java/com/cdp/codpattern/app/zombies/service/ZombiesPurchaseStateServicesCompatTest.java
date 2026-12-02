@@ -185,8 +185,9 @@ public final class ZombiesPurchaseStateServicesCompatTest {
     private static void barrierPurchaseSuccessRecordsOpenCounter() throws IOException {
         String service = Files.readString(Path.of(
                 "src/main/java/com/cdp/codpattern/app/zombies/service/ZombiesBarrierService.java"));
-        requireContains(service, "objectStateStore.clearBarrierGroup(barrier.group(), barriersSupplier.get())",
-                "barrier purchase must clear a barrier group before recording stats");
+        requireOrder(service, "objectStateStore.clearBarrierGroup(barrier.group(), barriers)",
+                "ZombiesObjectStateStore.BarrierGroupUpdate update = clearResult.value().orElseThrow();",
+                "barrier purchase must clear the configured group before recording stats");
         requireContains(service, "economyService.recordBarrierOpened(playerId);",
                 "barrier purchase success must increment the buyer's opened-barrier counter");
         requireOrder(

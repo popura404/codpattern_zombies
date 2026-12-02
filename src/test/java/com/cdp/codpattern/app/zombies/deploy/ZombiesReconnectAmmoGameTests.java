@@ -348,12 +348,14 @@ public final class ZombiesReconnectAmmoGameTests {
             var input = payload.getData();
             try {
                 if (!input.isReadable() || input.readUnsignedByte() != discriminator) return;
+                var originalBody = input.duplicate();
                 var decoded = TeamPlayerListPacket.decode(input);
                 require(!input.isReadable(), "Full roster decoder consumes the complete real packet");
                 var body = new FriendlyByteBuf(Unpooled.buffer());
                 try {
                     // Use the product decoder/encoder without relying on private packet field names.
                     decoded.encode(body);
+                    require(originalBody.equals(body), "Full roster round-trips including any protocol envelope");
                     String roomKey = body.readUtf();
                     int version = body.readInt();
                     Map<String, List<PlayerInfo>> teams = new HashMap<>();
@@ -363,7 +365,6 @@ public final class ZombiesReconnectAmmoGameTests {
                         for (int players = body.readInt(); players > 0; players--) members.add(PlayerInfo.read(body));
                         teams.put(name, List.copyOf(members));
                     }
-                    require(!body.isReadable(), "Inspected full roster has no trailing fields");
                     rosters.add(new CapturedRoster(roomKey, version, Map.copyOf(teams)));
                 } finally {
                     body.release();

@@ -29,6 +29,7 @@ import com.cdp.codpattern.app.zombies.sync.ZombiesRuntimeStateKeys;
 import com.cdp.codpattern.fpsmatch.room.PlayerInfo;
 import com.cdp.codpattern.network.match.RoomPreviewRosterPacket;
 import com.cdp.codpattern.network.match.TeamPlayerListPacket;
+import com.phasetranscrystal.fpsmatch.core.FPSMCore;
 import com.phasetranscrystal.fpsmatch.core.data.SpawnPointData;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.GameType;
@@ -205,7 +206,7 @@ final class ZombiesRoomHandleFactory {
         }
 
         @Override
-        public JoinRoomResult join(ServerPlayer player, JoinRoomRequest request) {
+        public JoinRoomResult checkTransferAdmission(ServerPlayer player, JoinRoomRequest request) {
             if (player == null) {
                 return JoinRoomResult.failure(roomId(), CODE_PLAYER_MISSING, "");
             }
@@ -224,7 +225,16 @@ final class ZombiesRoomHandleFactory {
             if (map.isSurvivorTeamFull()) {
                 return JoinRoomResult.failure(roomId(), CODE_TEAM_FULL, "");
             }
+            return JoinRoomResult.success(roomId(), CODE_OK);
+        }
 
+        @Override
+        public JoinRoomResult join(ServerPlayer player, JoinRoomRequest request) {
+            JoinRoomResult admission = checkTransferAdmission(player, request);
+            if (!admission.success() || CODE_ALREADY_JOINED.equals(admission.code())) return admission;
+            if (FPSMCore.isMemberOfOtherRoom(player, roomId())) {
+                return JoinRoomResult.failure(roomId(), "ALREADY_IN_OTHER_ROOM", "");
+            }
             map.join(ZombiesTeamNames.SURVIVORS, player);
             if (!map.checkGameHasPlayer(player.getUUID())) {
                 return JoinRoomResult.failure(roomId(), CODE_UNKNOWN, "");

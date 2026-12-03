@@ -3,15 +3,16 @@ package com.cdp.codpattern.compat.fpsmatch.map.zombies;
 import com.cdp.codpattern.app.match.gametest.MapDeletionGameTests;
 import com.cdp.codpattern.app.match.management.MapDeletionCoordinator;
 import com.cdp.codpattern.app.match.management.MapManagementService;
+import com.cdp.codpattern.app.match.model.JoinRoomRequest;
 import com.cdp.codpattern.app.match.persistence.ModeMapPersistenceRegistry;
 import com.cdp.codpattern.app.match.runtime.ModeEntityOwnershipRegistry;
 import com.cdp.codpattern.app.match.runtime.termination.ForceEndCoordinator;
 import com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService;
+import com.cdp.codpattern.app.match.service.ModeRoomInteractionService;
 import com.cdp.codpattern.app.zombies.gametest.ZombiesNavigationTestReport;
 import com.cdp.codpattern.app.zombies.map.ZombiesMapObjects;
 import com.cdp.codpattern.app.zombies.map.object.ZombiesZombieSpawnData;
 import com.cdp.codpattern.app.zombies.model.ZombiesGamePhase;
-import com.cdp.codpattern.app.zombies.model.ZombiesTeamNames;
 import com.cdp.codpattern.app.zombies.model.ZombiesWaveDefinition;
 import com.cdp.codpattern.app.zombies.service.navigation.LayeredNavigationRuntime;
 import com.cdp.codpattern.config.storage.ServerMapStorage;
@@ -113,7 +114,16 @@ public final class ZombiesNavigationRoomLifecycleGameTests {
         }
 
         void beginSpawn() {
-            if (!map.hasSurvivor(player.getUUID())) map.join(ZombiesTeamNames.SURVIVORS,player);
+            if (!map.hasSurvivor(player.getUUID())) {
+                var lifecycle = map.roomHandle().lifecyclePort();
+                var spectator = lifecycle.checkTransferAdmission(player, JoinRoomRequest.spectatorOnly());
+                helper.assertTrue(!spectator.success() && "SPECTATOR_UNSUPPORTED".equals(spectator.code())
+                                && lifecycle.checkTransferAdmission(player, JoinRoomRequest.autoTeam()).success()
+                                && !map.hasRegisteredMember(player),
+                        "only survivor admission should pass and neither probe should change membership");
+                var joined = ModeRoomInteractionService.joinRoom(player, map.roomId().encode(), "");
+                helper.assertTrue(joined.success(), "survivor admission failed: " + joined);
+            }
             player.setGameMode(GameType.SURVIVAL);
             Vec3 target=helper.absoluteVec(new Vec3(10.5,1,8.5));
             player.moveTo(target.x,target.y,target.z,0,0);

@@ -153,6 +153,10 @@ public final class ZombiesMobRecycleService {
                 progress.lastProgressGameTime(),
                 progress.lastEngagementGameTime(),
                 progress.actionGraceUntilGameTime());
+        // Re-evaluate each expired scan. Never extend the stall clock or excuse a
+        // missing target, a disconnected route, or a mob merely near the player.
+        if (stuckTimedOut && !progress.geometricFailure() && ZombiesGroundNavigationService.waitingForMelee(mob))
+            return RecycleDecision.keep();
         return new RecycleDecision(noTargetTimedOut || stuckTimedOut, stuckTimedOut && progress.geometricFailure());
     }
 

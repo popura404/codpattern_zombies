@@ -174,7 +174,7 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
                 () -> rulesConfig().getSpawnPointWeighting());
         if (serverLevel != null && areaData != null) this.mobSpawnService.configureNavigationContext(roomId, serverLevel,
                 new net.minecraft.world.phys.AABB(areaData.pos1()).minmax(
-                        new net.minecraft.world.phys.AABB(areaData.pos2())));
+                        new net.minecraft.world.phys.AABB(areaData.pos2())), this::isLiveSurvivor);
         this.mobLifecycleService = new ZombiesMobLifecycleService(ModeEntityOwnershipRegistry.instance(), mobSpawnService);
         this.mobRecycleService = new ZombiesMobRecycleService(
                 ModeEntityOwnershipRegistry.instance(),
@@ -560,6 +560,14 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
         List<ServerPlayer> players = new ArrayList<>();
         getMapTeams().getJoinedPlayers().forEach(playerData -> playerData.getPlayer().ifPresent(players::add));
         return players;
+    }
+
+    /** Live single-player lookup for AI ticks, including same-tick downing, exit and reconnect. */
+    private boolean isLiveSurvivor(ServerPlayer player) {
+        UUID id = player.getUUID();
+        var team = getMapTeams().getTeamByName(ZombiesTeamNames.SURVIVORS).orElse(null);
+        return team != null && team.hasPlayer(id) && playerStateService.canInteract(id)
+                && getServerLevel().getServer().getPlayerList().getPlayer(id) == player;
     }
 
     private List<ServerPlayer> aliveSurvivorPlayers() {

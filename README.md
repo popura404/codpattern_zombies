@@ -50,6 +50,10 @@ Windows PowerShell：
 
 仅构建通过不代表所有游戏行为均已验证。修改主模组版本时，至少验证客户端启动、专用服务器启动、客户端连接以及僵尸房间创建和开局流程。
 
+## 地面寻路
+
+[僵尸地面寻路](doc/zombies-navigation.md) 说明跨层追击、拥堵与回收判定、分房间计算预算及 Forge 回归测试。 其中 `-PnavigationLongRange` 覆盖水平 175 格、垂直 100 格、远端楼梯折返、空中连廊和 64 只同波追击。
+
 ## 依赖边界验证
 
 `./gradlew runZombiesAddonPublicApiBoundaryCompat runModeSplitPhase7BoundaryCompat` 会检查附属只引用主模组公开类型、两个产物没有重复生产类，并验证三个游戏模式组合注册。常规兼容测试和 GameTest 使用本仓库的测试输入，不需要主仓库。

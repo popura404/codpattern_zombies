@@ -11,8 +11,6 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.ai.goal.*;
 import net.minecraft.world.entity.animal.Wolf;
 import net.minecraft.world.entity.monster.Creeper;
-import net.minecraft.world.item.BowItem;
-import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
 import java.util.*;
@@ -23,7 +21,8 @@ public final class LayeredNavigationRuntime {
     private static final boolean DEBUG = Boolean.getBoolean("codpattern.zombies.navigationDebug");
     private final NavigationContext context;
     private final NavigationPlanner planner;
-    private final Map<UUID, Controller> controllers = new HashMap<>();
+    // Stable room order keeps peer checks deterministic across randomly generated UUIDs.
+    private final Map<UUID, Controller> controllers = new LinkedHashMap<>();
     private boolean closed;
 
     public LayeredNavigationRuntime(NavigationContext context) {
@@ -64,13 +63,24 @@ public final class LayeredNavigationRuntime {
         return !closed && controllers.containsKey(mob.getUUID())
                 && target instanceof ServerPlayer player && context.eligible(mob, player);
     }
+    /** Recheck live room, target and neighbour evidence at the actual recycle decision. */
+    public boolean waitingForMelee(Mob mob) {
+        Controller c = controllers.get(mob.getUUID());
+        LivingEntity target = mob.getTarget();
+        return c != null && c.mob == mob && eligible(mob, target) && !c.state.committedDrop()
+                && c.blockedByMeleeQueue(target);
+    }
     public ZombiesGroundNavigationService.ProgressSnapshot progress(Mob mob) {
         Controller c = controllers.get(mob.getUUID());
         if (c == null || !context.owns(mob)) return null;
         boolean waiting = c.validationWaiting || c.result.status() == PlanningResult.Status.PENDING
                 || c.result.status() == PlanningResult.Status.WAITING_CHUNK;
+        LivingEntity target = mob.getTarget();
+        UUID targetId = target == null ? null : target.getUUID();
+        long grace = Math.max(Math.max(c.state.graceUntil, c.state.passageGraceUntil(targetId)),
+                c.queue.recoveryUntil(targetId, mob.getY()));
         return new ZombiesGroundNavigationService.ProgressSnapshot(c.progress.lastRoute(), c.progress.lastCombat(),
-                c.state.graceUntil, c.failures, c.progress.planningWaitUntil(waiting),
+                grace, c.failures, c.progress.planningWaitUntil(waiting),
                 c.validationWaiting ? "VALIDATION" : c.result.reason().name(),
                 !waiting && c.result.status() == PlanningResult.Status.UNREACHABLE);
     }
@@ -183,9 +193,14 @@ public final class LayeredNavigationRuntime {
         }
     }
 
+    private enum NativeMotion { CHASE, STROLL, SPECIAL }
+
     private final class Controller extends Goal {
+        private static final double CORNER_TOLERANCE = .15;
         private final PathfinderMob mob;
         private final RouteExecutionState state = new RouteExecutionState();
+        private final PursuitPolicy pursuit = new PursuitPolicy();
+        private final MeleeQueue queue = new MeleeQueue();
         private final RouteProgress progress;
         private MovementProfile profile;
         private PlanningResult result = PlanningResult.pending(PlanningResult.Reason.BUILD);
@@ -217,8 +232,10 @@ public final class LayeredNavigationRuntime {
         }
         private long now() { return mob.level().getGameTime(); }
         private boolean nativeLeapInProgress() {
-            return !mob.onGround() && mob.goalSelector.getRunningGoals()
-                    .anyMatch(wrapped -> wrapped.getGoal() instanceof LeapAtTargetGoal);
+            if (mob.onGround()) return false;
+            for (WrappedGoal wrapped : mob.goalSelector.getAvailableGoals())
+                if (wrapped.isRunning() && wrapped.getGoal() instanceof LeapAtTargetGoal) return true;
+            return false;
         }
         private void preventNativeTerrainReads() {
             if (closed || !context.owns(mob) || committedDrop()) return;
@@ -239,7 +256,7 @@ public final class LayeredNavigationRuntime {
             NativeNavigationGuard.follow(context, mob);
             boolean managed = mob.goalSelector.getRunningGoals().anyMatch(wrapped -> wrapped.getGoal() == this
                     || wrapped.getGoal() instanceof TerrainWaitGoal wait && wait.controller == this);
-            if (!managed && !specialAction()) {
+            if (!managed && nativeMotion() != NativeMotion.SPECIAL) {
                 hold();
                 progress.waiting(now());
             }
@@ -253,17 +270,22 @@ public final class LayeredNavigationRuntime {
             progress.sample(now, mob.getX(), mob.getY(), mob.getZ());
             if (!context.owns(mob)) { clearCachedRoute(); planner.cancelMob(mob.getUUID()); return; }
             LivingEntity target = mob.getTarget();
-            if (eligible(mob, target)) {
+            boolean hasTarget = eligible(mob, target);
+            if (hasTarget) {
                 // A coordinate tile boundary is not evidence of a new standing region.
                 // Keep intent through tiny boundary crossings and airborne target jitter.
-                progress.target(target.getUUID().toString(), target.getX(), target.getY(), target.getZ());
+                progress.target(target.getStringUUID(), target.getX(), target.getY(), target.getZ());
+                if (state.plan != null && state.plan.targetId().equals(target.getUUID())
+                        && PursuitPolicy.continuousSample(state.lastTargetPosition, target.position()))
+                    state.lastTargetPosition = target.position();
                 if (engaged(target)) progress.engagement(now);
             } else if (state.committedDrop()) {
                 state.clearAfterLanding = true;
             } else {
                 clearCachedRoute(); planner.cancelMob(mob.getUUID());
             }
-            boolean special = specialAction();
+            NativeMotion motion = nativeMotion();
+            boolean special = motion == NativeMotion.SPECIAL;
             if (special && !specialLast && now >= state.nextGrace) {
                 state.graceUntil = now + 60; state.nextGrace = now + 320;
             }
@@ -278,16 +300,31 @@ public final class LayeredNavigationRuntime {
                         && mob.getSensing().hasLineOfSight(target))) progress.engagement(now);
                 previousSwell = swelling;
             }
-            if (state.edge() != null) sampleRoute(now);
-            else if (eligible(mob, target) && !special) sampleNativeRoute(now);
-            NavigationPlanner.SearchProgress search = planner.searchProgress(mob.getUUID());
-            if (search != null) progress.searchActivity(now, search.generation(), search.discoveredNodes(), search.active());
+            boolean nativeAdvance = false;
+            if (state.edge() != null) {
+                pursuit.reset();
+                sampleRoute(now);
+            } else if (hasTarget && !special) {
+                // A random stroll may start between two failed melee attempts.
+                // Its endpoint and motion say nothing about pursuit of this player.
+                Path path = motion == NativeMotion.STROLL ? null : mob.getNavigation().getPath();
+                pursuit.observeNative(now, target.getUUID(), mob.position(), target.position(),
+                        path != null && !path.isDone() && path.canReach());
+                sampleNativeRoute(now, path);
+                nativeAdvance = path != null && !path.isDone() && progress.lastRoute() == now
+                        && mob.onGround() && !progress.loopDetected();
+            } else {
+                pursuit.reset();
+            }
+            if (state.plan == null && hasTarget) {
+                var search = planner.observePursuit(mob.getUUID(), target.getUUID(), target.position(), nativeAdvance);
+                if (search != null) progress.searchActivity(now, search.generation(), search.discoveredNodes(), search.active());
+            }
             if (DEBUG && Math.floorMod(now + mob.getId(), 20) == 0)
                 LOGGER.info("Zombies navigation room={} mob={} target={} position={} {}", context.roomId().encode(),
                         mob.getUUID(), target == null ? null : target.getUUID(), mob.position(), describe(mob));
         }
-        private void sampleNativeRoute(long now) {
-            Path path = mob.getNavigation().getPath();
+        private void sampleNativeRoute(long now, Path path) {
             if (path == null || path.isDone()) { nativePath = null; return; }
             int index = path.getNextNodeIndex();
             Vec3 next = path.getNextEntityPos(mob);
@@ -304,8 +341,8 @@ public final class LayeredNavigationRuntime {
                 nativeOrigin = path.getEntityPosAtNode(mob, Math.max(0, index - 1));
                 nativePortalFrom = NavigationGraphCache.TileKey.at(nativeOrigin);
                 nativePortalTo = NavigationGraphCache.TileKey.at(next);
-                nativeEdgeKey = "native:" + path.getNode(Math.max(0, index-1)).asBlockPos() + ">"
-                        + path.getNode(index).asBlockPos();
+                nativeEdgeKey = "native:" + path.getNode(Math.max(0, index-1)).asBlockPos().asLong() + ">"
+                        + path.getNode(index).asBlockPos().asLong();
             } else if (advanced) {
                 double projection = NativeRouteProgress.projection(nativeOrigin.x, nativeOrigin.y, nativeOrigin.z,
                         next.x, next.y, next.z, mob.getX(), mob.getY(), mob.getZ());
@@ -344,18 +381,35 @@ public final class LayeredNavigationRuntime {
             if (closed || !context.owns(mob)) return false;
             if (committedDrop()) return true;
             LivingEntity target = mob.getTarget();
-            if (!eligible(mob, target) || (!waitingForChunk() && now() < state.nativeUntil)
-                    || specialAction() || engaged(target)) return false;
-            if (!state.needsRecovery(now(), progress.lastRoute(), progress.lastCombat(), progress.loopDetected()))
-                return false;
+            if (!mob.onGround() || !canPursue(target) || !needsController(now(), target)
+                    || yieldToMeleeQueue(target)) return false;
             reservedTarget = (ServerPlayer) target;
-            return mob.onGround();
+            return true;
+        }
+        private boolean canPursue(LivingEntity target) {
+            if ((!waitingForChunk() && now() < state.nativeUntil) || !eligible(mob, target)) return false;
+            if (engaged(target)) {
+                // Release only on a goal handoff. Sampling combat range alone
+                // cannot cancel a movement command or an arriving stair edge.
+                releaseApproach();
+                return false;
+            }
+            return nativeMotion() != NativeMotion.SPECIAL;
+        }
+        private boolean needsController(long now, LivingEntity target) {
+            if (state.needsRecovery(now, progress.lastRoute(), progress.lastCombat(), progress.loopDetected())
+                    || pursuit.needsDetour(now, target.getUUID())) return true;
+            // A route can finish while vanilla owns MOVE. Partial paths underneath
+            // the player must not hide that result behind fresh movement credit.
+            if (planner.approachStatus(mob.getUUID()) == NavigationPlanner.ApproachStatus.ORDINARY) return false;
+            Path path = mob.getNavigation().getPath();
+            return path == null || path.isDone() || !path.canReach();
         }
         @Override public boolean canContinueToUse() {
             if (closed || !context.owns(mob)) return false;
             if (committedDrop()) return true;
-            return (waitingForChunk() || now() >= state.nativeUntil) && eligible(mob, mob.getTarget())
-                    && !specialAction() && !engaged(mob.getTarget());
+            LivingEntity target = mob.getTarget();
+            return canPursue(target) && !yieldToMeleeQueue(target);
         }
         @Override public void start() {
             // Conflicting native Goal.stop may clear the previously selected room target.
@@ -378,6 +432,12 @@ public final class LayeredNavigationRuntime {
             validationWaiting = false;
             LivingEntity target = mob.getTarget();
             if (!eligible(mob, target)) { clearCachedRoute(); planner.cancelMob(mob.getUUID()); return; }
+            refreshIntent(now, target);
+            if (state.plan == null && !acquirePlan(now, target)) return;
+            executeEdge(now, mob.getTarget());
+        }
+
+        private void refreshIntent(long now, LivingEntity target) {
             MovementProfile actualProfile = MovementProfile.from(mob);
             if (!actualProfile.equals(profile)) {
                 profile = actualProfile; replan(now, 0);
@@ -390,44 +450,56 @@ public final class LayeredNavigationRuntime {
             }
             if (!progress.loopDetected()) loopHandled = false;
             if (state.plan != null) {
-                boolean sameTarget = state.plan.targetId().equals(target.getUUID());
-                boolean sameTargetTile = NavigationGraphCache.TileKey.at(state.plan.targetSnapshot())
-                        .equals(NavigationGraphCache.TileKey.at(target.position()))
-                        && Math.abs(state.plan.targetSnapshot().y - target.getY()) <= 0.25;
-                boolean moved = state.plan.targetSnapshot().distanceToSqr(target.position()) >= 4.0;
-                boolean nearTail = state.edgeIndex >= state.plan.edges().size() - 2;
-                if (!sameTarget || moved && (!sameTargetTile || nearTail)) replan(now, 0);
+                boolean nearTail = state.edgeIndex >= state.plan.edges().size() - 2 && !state.plan.intermediate();
+                if (!state.plan.targetId().equals(target.getUUID()) || !PursuitPolicy.keepApproach(
+                        mob.position(), state.plan.targetSnapshot(), state.lastTargetPosition, target.position(), nearTail))
+                    replan(now, 0);
+                else state.lastTargetPosition = target.position();
             }
-            if (state.plan == null) {
-                hold();
-                if (state.needsNativeOpportunity(now, waitingForChunk(), false) && nativeTerrainAvailable(target)) {
-                    state.nativeUntil = now + 4; state.phase = RouteExecutionState.Phase.NATIVE; return;
-                }
-                if (now < state.nextRequest) return;
-                if (planningAlternative != null && !eligible(mob, planningAlternative)) planningAlternative = null;
-                LivingEntity destination = planningAlternative == null ? target : planningAlternative;
-                result = planner.requestPlan(mob, destination.position(), destination.getUUID(), profile);
-                if (result.status() != PlanningResult.Status.READY) {
-                    if (result.status() != PlanningResult.Status.UNREACHABLE) progress.waiting(now);
-                    else {
-                        state.nextRequest = now + 40;
-                        chooseAlternative(destination);
-                    }
-                    return;
-                }
-                if (planningAlternative != null) {
-                    mob.setTarget(planningAlternative); planningAlternative = null;
-                }
-                unreachableTargets.clear();
-                state.usePlan(result.plan());
-                // Native scheduling opportunities may have traversed part of the prefix
-                // while this cold plan was being built. Rejoin a nearby short segment;
-                // the ordinary execution validation still proves the actual approach.
-                state.edgeIndex = routeEntryIndex(state.plan.edges(), mob.position());
-                startEdge(now);
+        }
+
+        private boolean acquirePlan(long now, LivingEntity target) {
+            hold();
+            if (state.yieldWhilePlanning(now, waitingForChunk(), planner.approachStatus(mob.getUUID()))
+                    && nativeTerrainAvailable(target)) {
+                state.nativeUntil = now + 4;
+                state.phase = RouteExecutionState.Phase.NATIVE;
+                return false;
             }
+            if (now < state.nextRequest) return false;
+            if (planningAlternative != null && !eligible(mob, planningAlternative)) planningAlternative = null;
+            LivingEntity destination = planningAlternative == null ? target : planningAlternative;
+            result = planner.requestPursuit(mob, destination.position(), destination.getUUID(), profile);
+            if (result.status() != PlanningResult.Status.READY) {
+                if (result.status() == PlanningResult.Status.UNREACHABLE) chooseAlternative(destination);
+                else progress.waiting(now);
+                return false;
+            }
+            if (planningAlternative != null) {
+                mob.setTarget(planningAlternative);
+                planningAlternative = null;
+            }
+            unreachableTargets.clear();
+            state.usePlan(result.plan());
+            state.lastTargetPosition = destination.position();
+            // Native scheduling may have traversed part of the prefix. We still
+            // validate the approach from the actual feet before issuing movement.
+            state.edgeIndex = routeEntryIndex(state.plan.edges(), mob.position());
+            progress.beginRoute(mob.getX(), mob.getY(), mob.getZ());
+            planner.cancelValidation(mob.getUUID());
+            startEdge(now);
+            return true;
+        }
+
+        private void executeEdge(long now, LivingEntity target) {
             TraversalEdge edge = state.edge();
-            if (edge == null) { replan(now, 0); return; }
+            if (edge == null) {
+                // Give the next leg its normal planning turn before a partial
+                // native path can pull the mob all the way back under the player.
+                if (state.plan.intermediate()) state.controlledSince = now;
+                replan(now, 0);
+                return;
+            }
             Vec3 commandEnd = edge.action() == TraversalEdge.Action.DROP
                     ? edge.controlPoints().get(1) : edge.to().feet();
             // Native opportunities and external forces can leave the previous short segment.
@@ -438,8 +510,15 @@ public final class LayeredNavigationRuntime {
                     && (edge.action() != TraversalEdge.Action.STEP || state.commandStarted && now - state.edgeStarted > 20)) {
                 planner.cancelValidation(mob.getUUID()); nextCollisionProbe = now + 40;
             }
-            if (planner.validator().isStanding(mob, edge.to(), profile, 0.22)) {
-                arrive(edge, now, 0.22); return;
+            if (planner.validator().isStanding(mob, edge.to(), profile, state.arrivalTolerance)) {
+                arrive(edge.to(), now, state.arrivalTolerance); return;
+            }
+            // A native jump can land on the first half of the next stair.
+            // Validate the actual support there instead of jumping back downhill.
+            if (state.commandStarted && mob.onGround() && edge.action() == TraversalEdge.Action.STEP
+                    && edge.to().feet().y > edge.from().feet().y && state.nextEdge() != null) {
+                SurfaceNode middle = intermediateStep(state.nextEdge(), mob.position());
+                if (middle != null) { arrive(middle, now, .4); return; }
             }
             TraversalValidator.Verdict verdict = planner.requestValidation(mob, edge, profile);
             if (verdict == TraversalValidator.Verdict.STALE) { replan(now, 0); return; }
@@ -455,10 +534,26 @@ public final class LayeredNavigationRuntime {
                 hold(); validationWaiting = true; progress.waiting(now); return;
             }
             if (verdict != TraversalValidator.Verdict.CLEAR) {
+                // The validation used the mob's current position. An obstruction
+                // seen only after a push does not disprove the original connection.
                 fail(edge, verdict == TraversalValidator.Verdict.BLOCKED
+                        && mob.position().distanceToSqr(edge.from().feet()) <= .22 * .22
                         ? NavigationGraphCache.FailureEvidence.STATIC_COLLISION
                         : NavigationGraphCache.FailureEvidence.EXTERNAL_DISPLACEMENT, now);
                 return;
+            }
+            moveOnClearEdge(now, edge, target);
+        }
+        private void moveOnClearEdge(long now, TraversalEdge edge, LivingEntity target) {
+            if (needsSpacing(now, edge, target)) {
+                // Only a live, recently moving peer can cause a yield. Holding
+                // here neither advances the route nor renews the peer's clock.
+                hold();
+                state.path = null;
+                return;
+            }
+            if (state.leaveQueue() && planner.recheckAfterQueue(mob)) {
+                hold(); validationWaiting = true; progress.waiting(now); return;
             }
             beginCommand(now);
             if (commandStalled(now)) {
@@ -478,10 +573,35 @@ public final class LayeredNavigationRuntime {
                 default -> { }
             }
         }
+        private boolean needsSpacing(long now, TraversalEdge edge, LivingEntity target) {
+            // Long approaches funnel a group into a single line. On short
+            // approaches leave adjacent lanes available for vanilla crowd flow.
+            if (controllers.size() < 2 || !PursuitPolicy.longApproach(state.plan.edges().size())
+                    || target == null || !mob.onGround() || mob.distanceToSqr(target) <= 16
+                    || edge.action() == TraversalEdge.Action.NATIVE_INTERACTION) return false;
+            // After a long wait, drop the extra flat spacing. A peer still
+            // needs room to turn out of a shared entrance.
+            boolean merging = state.takeMergeTurn(now, target.getUUID(), progress.lastRoute());
+            boolean level = PursuitPolicy.levelApproach(edge);
+            TraversalEdge exit = state.nextEdge();
+            Vec3 feet = mob.position();
+            for (Controller peer : controllers.values()) {
+                if (peer == this || !PursuitPolicy.nearby(feet, peer.mob.position())) continue;
+                TraversalEdge ahead = peer.state.edge();
+                if (ahead == null || peer.mob.getTarget() != target || !peer.mob.isAlive()) continue;
+                boolean following = (!merging || !level) && PursuitPolicy.followingTooClosely(
+                        feet, edge, peer.mob.position(), ahead, (mob.getBbWidth() + peer.mob.getBbWidth()) * .5, merging);
+                if (!following && !PursuitPolicy.clearingEntrance(edge, exit, feet, ahead, peer.state.nextEdge(),
+                        peer.mob.position(), peer.mob.getId() < mob.getId())) continue;
+                if (peer.state.plan.targetId().equals(target.getUUID()) && context.owns(peer.mob)
+                        && state.yieldTo(now, target.getUUID(), peer.state, peer.progress.lastRoute())) return true;
+            }
+            return false;
+        }
         private void follow(TraversalEdge edge) {
             NativeNavigationGuard.follow(context, mob);
             Path actual = mob.getNavigation().getPath();
-            if (finishPrecisely(state.phase, actual, edge, mob.position(), mob.onGround())) {
+            if (NativeSegment.finishPrecisely(state.phase, actual, edge, mob.position(), mob.onGround())) {
                 // Vanilla's waypoint tolerance is wider than physical portal arrival tolerance.
                 // Finish the same proven edge without treating its Path cursor as actual arrival.
                 // controlledMove clears the native Path; retain this phase on subsequent ticks
@@ -490,12 +610,11 @@ public final class LayeredNavigationRuntime {
                 NativeNavigationGuard.controlledMove(context, mob); move(edge.to().feet()); return;
             }
             state.phase = RouteExecutionState.Phase.FOLLOW;
-            if (state.path == null || actual == null || actual.isDone() || !sameSegment(actual, edge)) {
-                mob.getNavigation().moveTo(shortPath(edge), 1.15);
-                actual = mob.getNavigation().getPath();
-                if (!sameSegment(actual, edge)) { replan(now(), 1); return; }
+            if (state.path == null || actual == null || actual.isDone() || !NativeSegment.sameSegment(actual, edge)) {
+                actual = NativeSegment.install(mob.getNavigation(), edge, mob.onGround());
+                if (actual == null) { replan(now(), 1); return; }
             }
-            state.path = actual; // moveTo may have retained an equivalent old Path instance.
+            state.path = actual;
         }
         private void drop(long now) {
             TraversalEdge edge = state.edge();
@@ -503,7 +622,8 @@ public final class LayeredNavigationRuntime {
             NativeNavigationGuard.controlledMove(context, mob);
             mob.setXxa(0);
             Vec3 landing = edge.to().feet();
-            if (state.phase == RouteExecutionState.Phase.JUMP) {
+            if (state.phase == RouteExecutionState.Phase.JUMP
+                    || state.phase == RouteExecutionState.Phase.FALL && state.jumpBraked) {
                 hold(); mob.yya = 0;
                 if (state.dropProofRevision != planner.cache().revision() || !MovementProfile.from(mob).equals(profile))
                     state.clearAfterLanding = true;
@@ -518,6 +638,10 @@ public final class LayeredNavigationRuntime {
                         mob.hasImpulse = true;
                         state.jumpBraked = true;
                     }
+                    // After the horizontal brake the body descends in the landing
+                    // column. Keep checking the simulated arc, including any push.
+                    if (state.jumpBraked && mob.getDeltaMovement().y < 0)
+                        state.phase = RouteExecutionState.Phase.FALL;
                     // External pushes invalidate the landing proof, not the one-shot action.
                     int sample = (int) Math.min(now - state.jumpLaunchedAt, state.dropJump.samples().size() - 1L);
                     if (relative.distanceToSqr(state.dropJump.samples().get(sample)) > 0.25)
@@ -542,7 +666,7 @@ public final class LayeredNavigationRuntime {
             }
             if (state.phase == RouteExecutionState.Phase.LAND) {
                 if (planner.validator().isStanding(mob, edge.to(), profile, 0.45) && !state.clearAfterLanding) {
-                    arrive(edge, now, 0.45);
+                    arrive(edge.to(), now, 0.45);
                 } else replan(now, 1);
                 state.clearAfterLanding = false;
                 return;
@@ -654,7 +778,8 @@ public final class LayeredNavigationRuntime {
             // Slow support surfaces can require more than 40 ticks for 0.2 blocks.
             // Monotonic local movement keeps the command alive without renewing the
             // independent route/combat/waiting clocks or crediting repeated oscillation.
-            return now - state.edgeStarted > 80 && now - progress.lastRoute() > 40
+            return now >= state.passageGraceUntil(state.plan.targetId())
+                    && now - state.edgeStarted > 80 && now - progress.lastRoute() > 40
                     && now - state.lastCommandMotion > 40;
         }
         private void move(Vec3 point) { mob.getMoveControl().setWantedPosition(point.x, point.y, point.z, 1.15); }
@@ -669,27 +794,46 @@ public final class LayeredNavigationRuntime {
                 state.commandStarted = true; state.edgeStarted = now; state.lastCommandMotion = now;
             }
         }
-        private void arrive(TraversalEdge edge, long now, double tolerance) {
+        private void arrive(SurfaceNode destination, long now, double tolerance) {
             hold();
-            TraversalValidator.Verdict verdict = planner.requestArrivalValidation(mob, edge.to(), profile, tolerance);
+            TraversalEdge onward = state.nextEdge();
+            // Use the same rule as startEdge. In particular a short precise
+            // correction can end inside the arrival radius while the next
+            // walk is still obstructed by the inside corner of a stair.
+            boolean passage = onward != null && destination.equals(onward.from())
+                    && canPassOffCentre(state.edge(), onward);
+            TraversalValidator.Verdict verdict = passage
+                    ? planner.requestValidation(mob, onward, profile, tolerance)
+                    : planner.requestArrivalValidation(mob, destination, profile, tolerance);
             if (verdict == TraversalValidator.Verdict.CLEAR) {
+                // A through proof is already the next edge's live validation.
+                if (!passage) planner.cancelValidation(mob.getUUID());
                 complete(now);
-                // Queue the next proof now, not one entity tick after arrival completed.
-                // It remains budgeted and must be CLEAR before the next edge can move.
-                TraversalEdge next = state.edge();
-                if (next != null && state.phase != RouteExecutionState.Phase.NATIVE)
-                    planner.requestValidation(mob, next, profile);
+                if (onward == null || state.phase == RouteExecutionState.Phase.NATIVE) return;
+                if (passage) moveOnClearEdge(now, onward, mob.getTarget());
+                else planner.requestValidation(mob, onward, profile);
             }
-            else if (verdict == TraversalValidator.Verdict.BLOCKED || verdict == TraversalValidator.Verdict.STALE) replan(now, 1);
+            else if (passage && verdict == TraversalValidator.Verdict.BLOCKED && tolerance > CORNER_TOLERANCE
+                    && mob.position().distanceToSqr(destination.feet()) > CORNER_TOLERANCE * CORNER_TOLERANCE) {
+                // A turn made from the near side of the cell may clip an inside
+                // corner. Finish the original, proved centre before retrying.
+                state.arrivalTolerance = CORNER_TOLERANCE;
+                planner.cancelValidation(mob.getUUID());
+                state.path = null;
+            }
+            else if (verdict == TraversalValidator.Verdict.BLOCKED || verdict == TraversalValidator.Verdict.STALE
+                    || verdict == TraversalValidator.Verdict.NATIVE_INTERACTION) replan(now, 1);
             else { validationWaiting = true; progress.waiting(now); }
         }
         private void startEdge(long now) {
-            planner.cancelValidation(mob.getUUID());
+            state.leaveQueue();
             state.edgeStarted = now; state.commandStarted = false; state.path = null; state.previousY = mob.getY();
             state.dropProofRevision = Long.MIN_VALUE;
             state.resetDropJump();
             state.furthestCommandProjection = 0; state.lastCommandMotion = now;
             state.edgeKey = state.edge() == null ? null : key(state.edge());
+            state.arrivalTolerance = controllers.size() > 1 && state.edge() != null
+                    && state.nextEdge() != null && canPassOffCentre(state.edge(), state.nextEdge()) ? .45 : .22;
             state.phase = state.edge() != null && state.edge().action() == TraversalEdge.Action.DROP
                     ? RouteExecutionState.Phase.APPROACH : RouteExecutionState.Phase.FOLLOW;
             if (state.plan != null) planner.cache().pin(mob.getUUID(), state.plan.edges(), state.edgeIndex);
@@ -700,6 +844,9 @@ public final class LayeredNavigationRuntime {
                 progress.completed(now, state.edgeKey);
                 if (!edge.from().tile().equals(edge.to().tile()))
                     progress.portal(state.edgeKey);
+                if (mob.onGround())
+                    progress.verifiedArrival(now, state.edgeKey, edge.from().feet().distanceTo(edge.to().feet()),
+                            mob.getX(), mob.getY(), mob.getZ());
             }
             state.edgeIndex++; startEdge(now);
             LivingEntity target = mob.getTarget();
@@ -713,9 +860,13 @@ public final class LayeredNavigationRuntime {
         }
         private void replan(long now, int delay) {
             LivingEntity destination = planningAlternative == null ? mob.getTarget() : planningAlternative;
-            boolean repair = eligible(mob, destination) && planner.prepareRepair(mob, state.plan, state.edgeIndex,
+            boolean continuing = result.status() != PlanningResult.Status.UNREACHABLE && eligible(mob, destination);
+            boolean repair = continuing && planner.prepareRepair(mob, state.plan, state.edgeIndex,
                     destination.getUUID(), destination.position(), profile);
-            clearCachedRoute();
+            // A wall can change hundreds of ticks after MOVE was acquired.
+            // Only actual motion can defer a native retry during a repair.
+            if (repair) state.controlledSince = Math.max(state.controlledSince, progress.lastRoute());
+            clearCachedRoute(continuing ? destination.getUUID() : null);
             if (!repair) planner.cancelRequest(mob.getUUID());
             state.nextRequest = now + delay;
             validationWaiting = false;
@@ -724,8 +875,20 @@ public final class LayeredNavigationRuntime {
             hold();
         }
         private void clearCachedRoute() {
+            clearCachedRoute(null);
+        }
+        private void clearCachedRoute(UUID continuingTarget) {
             result = PlanningResult.pending(PlanningResult.Reason.BUILD);
-            state.clearRoute();
+            state.clearRoute(continuingTarget);
+        }
+        /** A successful approach must not leave an unused search or pinned plan behind. */
+        private void releaseApproach() {
+            if (state.plan == null && !planner.hasRequest(mob.getUUID())) return;
+            clearCachedRoute();
+            planner.cancelRequest(mob.getUUID());
+            validationWaiting = false;
+            planningAlternative = null;
+            unreachableTargets.clear();
         }
         private void fail(TraversalEdge edge, NavigationGraphCache.FailureEvidence evidence, long now) {
             planner.reportExecutionFailure(edge, profile, evidence); failures++;
@@ -749,17 +912,43 @@ public final class LayeredNavigationRuntime {
             }
         }
         private boolean engaged(LivingEntity target) {
-            if (target == null || mob instanceof Creeper) return false;
-            double reach;
-            if (mob.getType() == EntityType.WITHER_SKELETON &&
-                    (mob.getMainHandItem().getItem() instanceof BowItem || mob.getOffhandItem().getItem() instanceof BowItem))
-                reach = 225;
-            else {
-                double width = mob.getBbWidth() * 2;
-                reach = width * width + target.getBbWidth();
+            return target != null && !(mob instanceof Creeper)
+                    && (MeleeQueue.ranged(mob) ? mob.distanceToSqr(target) <= 225 : MeleeQueue.inReach(mob, target))
+                    && visible(target);
+        }
+        private boolean visible(LivingEntity target) {
+            return nativeTerrainAvailable(target) && mob.getSensing().hasLineOfSight(target);
+        }
+        private boolean yieldToMeleeQueue(LivingEntity target) {
+            if (controllers.size() < 2 || waitingForChunk() || result.status() == PlanningResult.Status.UNREACHABLE
+                    || !MeleeQueue.nearTarget(mob, target)) return false;
+            long now = now();
+            if (!queue.due(now, target.getUUID())) return false;
+            if (!queue.sample(now, target.getUUID(), mob.getY(), blockedByMeleeQueue(target))) return false;
+            // Keep native steering and melee responsive to gaps. A fresh graph
+            // path to this same occupied position cannot help the rear row.
+            releaseApproach();
+            state.nativeUntil = queue.nextCheck();
+            return true;
+        }
+        private boolean blockedByMeleeQueue(LivingEntity target) {
+            if (controllers.size() < 2 || !MeleeQueue.nearTarget(mob, target) || !visible(target)) return false;
+            boolean blocked = false, frontEngaged = false;
+            // Only room members can supply evidence. No world entity query, no chunk loads.
+            for (Controller other : controllers.values()) {
+                PathfinderMob peer = other.mob;
+                if (peer == mob || peer.getTarget() != target || !peer.isAlive() || !peer.onGround()
+                        || peer.isPassenger() || Math.abs(peer.getY() - mob.getY()) > .5) continue;
+                boolean inFront = !blocked && MeleeQueue.blocks(mob.position(), target.position(),
+                        peer.position(), (peer.getBbWidth() + mob.getBbWidth()) * .5);
+                boolean atPlayer = !frontEngaged && MeleeQueue.inReach(peer, target);
+                if ((!inFront && !atPlayer) || !context.owns(peer) || !context.contains(peer.position())
+                        || peer instanceof Creeper || MeleeQueue.ranged(peer)) continue;
+                blocked |= inFront;
+                frontEngaged |= atPlayer && other.visible(target);
+                if (blocked && frontEngaged) return true;
             }
-            return mob.distanceToSqr(target) <= reach && nativeTerrainAvailable(target)
-                    && mob.getSensing().hasLineOfSight(target);
+            return false;
         }
         private boolean nativeTerrainAvailable(LivingEntity target) {
             if (target == null || target.level() != context.level()) return false;
@@ -783,26 +972,48 @@ public final class LayeredNavigationRuntime {
                 if (context.level().getChunkSource().getChunkNow(x, z) == null) return false;
             return true;
         }
-        private boolean specialAction() {
-            if (mob.isPassenger() || mob.isInWaterOrBubble() || mob.isInLava()) return true;
+        private NativeMotion nativeMotion() {
+            if (mob.isPassenger() || mob.isInWaterOrBubble() || mob.isInLava()) return NativeMotion.SPECIAL;
             if (mob instanceof Creeper creeper && (creeper.isIgnited() || creeper.getSwellDir() > 0
                     || mob.getTarget() != null && mob.distanceToSqr(mob.getTarget()) < 9
-                    && nativeTerrainAvailable(mob.getTarget())
-                    && mob.getSensing().hasLineOfSight(mob.getTarget()))) return true;
-            return mob.goalSelector.getRunningGoals().anyMatch(wrapped -> {
+                    && visible(mob.getTarget()))) return NativeMotion.SPECIAL;
+            NativeMotion motion = NativeMotion.CHASE;
+            for (WrappedGoal wrapped : mob.goalSelector.getAvailableGoals()) {
+                if (!wrapped.isRunning()) continue;
                 Goal goal = wrapped.getGoal();
-                return goal != this && !(goal instanceof TerrainWaitGoal)
+                if (goal instanceof WaterAvoidingRandomStrollGoal || goal.getClass() == RandomStrollGoal.class) {
+                    motion = NativeMotion.STROLL;
+                    continue;
+                }
+                if (goal != this && !(goal instanceof TerrainWaitGoal)
                         && !(goal instanceof MeleeAttackGoal) && !(goal instanceof RangedBowAttackGoal<?>)
                         && !(goal instanceof SwellGoal) && (goal instanceof DoorInteractGoal
-                        || goal.getFlags().contains(Flag.MOVE) || goal.getFlags().contains(Flag.JUMP));
-            });
+                        || goal.getFlags().contains(Flag.MOVE) || goal.getFlags().contains(Flag.JUMP)))
+                    return NativeMotion.SPECIAL;
+            }
+            return motion;
         }
     }
-    static boolean finishPrecisely(RouteExecutionState.Phase phase, Path path, TraversalEdge edge,
-            Vec3 position, boolean onGround) {
-        return onGround && position.distanceToSqr(edge.to().feet()) < 0.64
-                && (phase == RouteExecutionState.Phase.PRECISE
-                    || path != null && path.isDone() && sameSegment(path, edge));
+    /** A candidate for a budgeted support check, never a proof by itself. */
+    static SurfaceNode intermediateStep(TraversalEdge next, Vec3 feet) {
+        if (next.action() != TraversalEdge.Action.STEP) return null;
+        Vec3 from = next.from().feet(), to = next.to().feet();
+        if (to.y - from.y != 1 || Math.abs(feet.y - from.y - .5) > NavigationTuning.EPSILON) return null;
+        Vec3 middle = from.lerp(to, .5);
+        if (feet.distanceToSqr(middle) > .4 * .4) return null;
+        var tile = NavigationGraphCache.TileKey.at(middle);
+        if (tile.equals(next.from().tile())) return new SurfaceNode(middle, next.from().version());
+        if (tile.equals(next.to().tile())) return new SurfaceNode(middle, next.to().version());
+        return null;
+    }
+
+    /** Only interior block centres. Arrival still proves actual support and the next sweep starts there. */
+    static boolean canPassOffCentre(TraversalEdge current, TraversalEdge next) {
+        if (!current.to().equals(next.from()) || current.action() == TraversalEdge.Action.DROP
+                || current.action() == TraversalEdge.Action.NATIVE_INTERACTION
+                || next.action() != TraversalEdge.Action.WALK && next.action() != TraversalEdge.Action.STEP) return false;
+        Vec3 feet = current.to().feet();
+        return feet.x == Math.floor(feet.x) + .5 && feet.z == Math.floor(feet.z) + .5 && feet.y == Math.floor(feet.y);
     }
     /** Bounded local adoption; a distant start still falls back to the budgeted planner. */
     static int routeEntryIndex(List<TraversalEdge> edges, Vec3 position) {
@@ -822,25 +1033,6 @@ public final class LayeredNavigationRuntime {
         }
         return nearest;
     }
-    /** Immutable edge evidence is reusable; each native consumer owns its mutable path and nodes. */
-    static Path shortPath(TraversalEdge edge) {
-        List<Node> nodes = new ArrayList<>();
-        nodes.add(node(edge.from().feet())); nodes.add(node(edge.to().feet()));
-        return new Path(nodes, nodePosition(edge.to().feet()), true);
-    }
-    static boolean sameSegment(Path path, TraversalEdge edge) {
-        if (path == null || path.getNodeCount() == 0 || path.getNodeCount() > 2) return false;
-        BlockPos from = nodePosition(edge.from().feet()), to = nodePosition(edge.to().feet());
-        for (int i = 0; i < path.getNodeCount(); i++) {
-            BlockPos pos = path.getNode(i).asBlockPos();
-            if (!pos.equals(from) && !pos.equals(to)) return false;
-        }
-        return path.getEndNode().asBlockPos().equals(to);
-    }
-    private static BlockPos nodePosition(Vec3 feet) {
-        return new BlockPos(net.minecraft.util.Mth.floor(feet.x), net.minecraft.util.Mth.ceil(feet.y), net.minecraft.util.Mth.floor(feet.z));
-    }
-    private static Node node(Vec3 feet) { BlockPos pos = nodePosition(feet); return new Node(pos.getX(), pos.getY(), pos.getZ()); }
     private static String key(TraversalEdge edge) {
         return edge.from().feet() + ">" + edge.to().feet() + ":" + edge.action() + ":" + edge.dependencies();
     }

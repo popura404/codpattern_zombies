@@ -7,6 +7,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.OpenDoorGoal;
 import net.minecraft.world.entity.ai.navigation.GroundPathNavigation;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.pathfinder.BlockPathTypes;
 import net.minecraft.world.level.pathfinder.WalkNodeEvaluator;
 import net.minecraft.world.level.block.Blocks;
@@ -15,6 +16,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.EntityCollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 import javax.annotation.Nullable;
@@ -35,10 +37,14 @@ import java.util.Set;
 public final class TraversalValidator {
     public static final double EPSILON = TraversalMath.EPSILON;
     public static final double DROP_DRIFT = 0.20;
+    // A 0.6-wide body can drift this far from a centred step and still fit
+    // inside one lane. Larger pushes require a new live sweep.
+    static final double MOVEMENT_DRIFT = .15;
     public static final double JUMP_POSITION_TOLERANCE = 0.10;
     private static final int SHAPE_BATCH = 16;
-    private static final int BLOCK_BATCH = 8;
+    static final int BLOCK_BATCH = 8;
     private static final int CACHED_CELL_BATCH = 128;
+    private static final double EXPOSED_STEP_COST = 2;
     // Exact vanilla Block/AirBlock collision methods do not inspect CollisionContext.
     // Keep the full entity/profile key, but avoid rereading overlapping shaft layers solely
     // because the hypothetical feet moved down one block. All subclasses retain feetY.
@@ -64,7 +70,7 @@ public final class TraversalValidator {
         LOCAL_SHAPE("localShape"), NATIVE_CANDIDATES("nativeCandidates"), NATIVE_EDGES("nativeEdges"),
         FINE_CANDIDATES("fineCandidates"), FINE_EDGES("fineEdges"), DROP("drop"),
         NEIGHBOR_COMPLETION("neighborCompletion"), VALIDATION("validation"),
-        JUMP_VALIDATION("jumpValidation"), PROBE("probe");
+        JUMP_VALIDATION("jumpValidation"), PROBE("probe"), STAIR_SURVEY("stairSurvey");
         private final String key;
         ScanPhase(String key) { this.key = key; }
     }
@@ -92,6 +98,11 @@ public final class TraversalValidator {
     }
     private void recordScanWork(ScanPhase phase) { scanWorkUnits[phase.ordinal()]++; }
 
+    void advanceSurvey(StairSurvey survey) {
+        recordScanWork(ScanPhase.STAIR_SURVEY);
+        blockReads += survey.advance(context);
+    }
+
     public long fastNeighborScans() { return fastNeighborScans; }
     public long simplifiedStairScans() { return simplifiedStairScans; }
     public record SliceReadStats(long batches,long chunkChecks,long reusedChunkChecks,
@@ -117,7 +128,13 @@ public final class TraversalValidator {
 
     /** Submit this cursor to the same room/server geometry budget as neighbour generation. */
     public ValidationCursor beginValidation(Mob mob, TraversalEdge edge, MovementProfile profile) {
-        return new ValidationCursor(mob,edge,profile);
+        return new ValidationCursor(mob,edge,profile,0);
+    }
+    /** The movement scan contains the actual standing body and its support. */
+    ValidationCursor beginPassage(Mob mob, TraversalEdge edge, MovementProfile profile, double tolerance) {
+        if ((edge.action() != TraversalEdge.Action.WALK && edge.action() != TraversalEdge.Action.STEP) || !(tolerance > 0))
+            throw new IllegalArgumentException("Through validation requires a walk or step and arrival tolerance");
+        return new ValidationCursor(mob,edge,profile,tolerance);
     }
     public ValidationCursor beginStanding(Mob mob,SurfaceNode target,MovementProfile profile,double tolerance) {
         return new ValidationCursor(mob,target,profile,tolerance);
@@ -274,8 +291,7 @@ public final class TraversalValidator {
         while (!cursor.done && used<workUnits && System.nanoTime()<deadlineNanos) {
             used++;
             recordScanWork(ScanPhase.VALIDATION);
-            if (!context.owns(cursor.mob) || !cursor.mob.onGround()
-                    || cursor.mob.position().distanceToSqr(cursor.actual)>0.04) {
+            if (!context.owns(cursor.mob) || !sameDeparture(cursor)) {
                 cursor.verdict=Verdict.UNKNOWN; cursor.done=true; break;
             }
             if (!cursor.inputReady || cursor.provisionalVerdict!=null || cursor.evidenceRevision!=cache.revision()) {
@@ -289,9 +305,13 @@ public final class TraversalValidator {
                 continue;
             }
             if (cursor.standingTarget!=null) {
-                cursor.finish(isStanding(cursor.mob,cursor.standingTarget,cursor.profile,cursor.tolerance)
-                        && standing(cursor.mob.position(),cursor.profile,cursor.scan)?Verdict.CLEAR:Verdict.BLOCKED);
-                continue;
+                boolean supported = isStanding(cursor.mob,cursor.standingTarget,cursor.profile,cursor.tolerance)
+                        && standing(cursor.mob.position(),cursor.profile,cursor.scan);
+                if (!supported || cursor.edge == null) {
+                    cursor.finish(supported ? Verdict.CLEAR : Verdict.BLOCKED);
+                    continue;
+                }
+                // A through step must independently pass the sweep below as well.
             }
             if (cursor.edge.action()!=TraversalEdge.Action.DROP) {
                 if (cursor.mob.position().distanceToSqr(cursor.edge.to().feet())<=EPSILON*EPSILON) {
@@ -339,7 +359,7 @@ public final class TraversalValidator {
         private Verdict verdict=Verdict.UNKNOWN;
         private Verdict provisionalVerdict;
         private Iterator<Map.Entry<NavigationGraphCache.TileKey,Long>> checkingInput,checkingLocal,checkingDrop;
-        private boolean inputReady;
+        private boolean inputReady, standingChecked;
         private long evidenceRevision=Long.MIN_VALUE;
         @Override public void close() {
             scan.close(); if (drop!=null) drop.close(); checkingInput=null;checkingLocal=null;checkingDrop=null;
@@ -354,6 +374,7 @@ public final class TraversalValidator {
         private void restartEvidenceCheck() {
             evidenceRevision=cache.revision();
             inputReady=false;
+            standingChecked=false;
             checkingInput=edge==null?java.util.Collections.emptyIterator():edge.dependencies().entrySet().iterator();
             checkingLocal=scan.dependencies.entrySet().iterator();
             checkingDrop=drop==null?java.util.Collections.emptyIterator():drop.dependencies.entrySet().iterator();
@@ -363,13 +384,15 @@ public final class TraversalValidator {
             int checked=0;
             while (checked<BLOCK_BATCH) {
                 if (!inputReady) {
-                    if (edge==null) {
+                    if (standingTarget != null && !standingChecked) {
                         checked++;
                         if (!cache.valid(standingTarget.tile(),standingTarget.version())) {
                             verdict=Verdict.STALE;done=true;return;
                         }
-                        inputReady=true;
-                    } else if (checkingInput.hasNext()) {
+                        standingChecked = true;
+                        continue;
+                    }
+                    if (checkingInput.hasNext()) {
                         var input=checkingInput.next();checked++;
                         if (!cache.valid(input.getKey(),input.getValue())) {
                             verdict=Verdict.STALE;done=true;return;
@@ -389,12 +412,15 @@ public final class TraversalValidator {
                 }
             }
         }
-        private ValidationCursor(Mob mob,TraversalEdge edge,MovementProfile profile) {
+        private ValidationCursor(Mob mob,TraversalEdge edge,MovementProfile profile,double tolerance) {
             this.mob=mob; this.edge=edge; this.profile=profile; actual=mob.position();
-            standingTarget=null; tolerance=0;
+            standingTarget = tolerance > 0 ? edge.from() : null;
+            this.tolerance = tolerance;
             Vec3 end=edge.action()==TraversalEdge.Action.DROP ? edge.controlPoints().get(1) : edge.to().feet();
-            scan=new ShapeScan(mob,bodyAt(profile,actual).minmax(bodyAt(profile,end))
-                    .expandTowards(0,1.25,0).inflate(0.25),actual.y);
+            AABB bounds = edge.action() == TraversalEdge.Action.DROP
+                    ? bodyAt(profile,actual).minmax(bodyAt(profile,end)).expandTowards(0,1.25,0).inflate(0.25)
+                    : movementBounds(profile, actual, end, MOVEMENT_DRIFT);
+            scan=new ShapeScan(mob,bounds,actual.y);
             if (actual.distanceToSqr(end)>9 || !mob.onGround()) { done=true; verdict=Verdict.UNKNOWN; }
         }
         private ValidationCursor(Mob mob,SurfaceNode target,MovementProfile profile,double tolerance) {
@@ -405,11 +431,34 @@ public final class TraversalValidator {
         }
     }
 
+    /**
+     * Local execution checks from the live body to a fixed endpoint. Only
+     * the departure can drift. A change of support height restarts the proof
+     * in advanceValidation. A jump lifts the departure, never the higher end
+     * by a second jump. ShapeScan still reads its full one-block border.
+     */
+    static AABB movementBounds(MovementProfile profile, Vec3 from, Vec3 end, double drift) {
+        AABB start = bodyAt(profile, from);
+        if (drift > 0) start = start.inflate(drift + EPSILON, 0, drift + EPSILON);
+        if (end.y > from.y) start = start.expandTowards(0, 1.25, 0);
+        return start.minmax(bodyAt(profile, end));
+    }
+
     /** Arrival proves one actual standing body, unlike a movement proof's complete swept edge. */
     public boolean arrivalSnapshotApplies(ValidationCursor cursor) {
         return cursor.standingTarget==null || isStanding(cursor.mob,cursor.standingTarget,cursor.profile,cursor.tolerance)
-                && Math.abs(cursor.mob.getY()-cursor.actual.y)<=EPSILON
-                && cursor.mob.position().distanceToSqr(cursor.actual)<=0.04;
+                && sameDeparture(cursor);
+    }
+
+    boolean sameDeparture(ValidationCursor cursor) {
+        if (!cursor.mob.onGround()) return false;
+        if (cursor.edge == null || cursor.edge.action() == TraversalEdge.Action.DROP)
+            return Math.abs(cursor.mob.getY() - cursor.actual.y) <= EPSILON
+                    && cursor.mob.position().distanceToSqr(cursor.actual) <= .04;
+        // A live walk permits horizontal drift only. Keeping the height exact
+        // avoids reading a second layer below every integer-height floor.
+        return cursor.mob.getY() == cursor.actual.y
+                && cursor.mob.position().distanceToSqr(cursor.actual) <= MOVEMENT_DRIFT * MOVEMENT_DRIFT;
     }
 
     /** Reuse never synchronously walks a deep shaft's dependency map. */
@@ -525,7 +574,13 @@ public final class TraversalValidator {
     }
 
     public ConnectionCursor beginConnection(Mob mob,SurfaceNode from,Vec3 destination,MovementProfile profile) {
-        return new ConnectionCursor(mob,from,destination,profile);
+        return new ConnectionCursor(mob,from,destination,profile,false);
+    }
+
+    /** Only intermediate planning steps can reuse this mob's versioned neighbour cells.
+     * Final connections and live execution always sample the level directly. */
+    ConnectionCursor beginSuggestedStep(Mob mob, SurfaceNode from, Vec3 destination, MovementProfile profile) {
+        return new ConnectionCursor(mob, from, destination, profile, true);
     }
     public NeighborBatch advanceConnection(ConnectionCursor cursor,int workUnits,long deadlineNanos) {
         int used=0;
@@ -562,12 +617,14 @@ public final class TraversalValidator {
         public boolean transferEdge(TraversalEdge edge, NavigationGraphCache.TransientLease destination) {
             return outputs.transfer(edge, destination);
         }
-        private ConnectionCursor(Mob mob,SurfaceNode from,Vec3 destination,MovementProfile profile) {
+        private ConnectionCursor(Mob mob, SurfaceNode from, Vec3 destination, MovementProfile profile, boolean cacheCells) {
             this.mob=mob; this.from=from; this.destination=destination; this.profile=profile;
             if (!finite(destination)) throw new IllegalArgumentException("Nonfinite destination");
             done=from.feet().distanceToSqr(destination)>2.25;
-            scan=new ShapeScan(mob,bodyAt(profile,from.feet()).minmax(bodyAt(profile,destination))
-                    .expandTowards(0,1.25,0),from.feet().y);
+            // Both positions are fixed during planning, even for a live goal
+            // connection. Only execution needs a margin for displacement.
+            scan=new ShapeScan(mob,movementBounds(profile,from.feet(),destination,0),
+                    from.feet().y,true,cacheCells ? profile : null);
         }
     }
 
@@ -787,11 +844,14 @@ public final class TraversalValidator {
         private final int floorY,clearThroughY;
         private final Map<NavigationGraphCache.TileKey,Long> dependencies = new HashMap<>();
         private final NavigationGraphCache.TransientLease lease = cache.transientLease();
+        private final BlockPos.MutableBlockPos position = new BlockPos.MutableBlockPos();
+        private final NavigationGraphCache.CellReader states;
         private int x,y,z,outputIndex;
         private boolean failed,proved,waiting,limited;
 
         FlatProof(SurfaceNode from,MovementProfile profile,ShapeScan bounds) {
             this.from=from; this.profile=profile; this.bounds=bounds;
+            states = cache.new CellReader(profile, FLAT_PROOF_STATE, position);
             floorY=(int)Math.rint(from.feet().y)-1;
             clearThroughY=Math.max(Mth.ceil(from.feet().y+profile.height()),
                     Mth.ceil(from.feet().y+profile.stepHeight()));
@@ -812,7 +872,7 @@ public final class TraversalValidator {
                     }
                     proved=true; fastNeighborScans++; return;
                 }
-                BlockPos pos=new BlockPos(x,y,z);
+                BlockPos pos=position.set(x,y,z);
                 if (!readSlice.loaded(pos)) { waiting=true; return; }
                 long version=readSlice.version(pos);
                 NavigationGraphCache.TileKey tile=readSlice.tile;
@@ -821,9 +881,10 @@ public final class TraversalValidator {
                     if (!lease.reserve(1)) { limited=true; return; }
                     dependencies.put(tile,version);
                 }
-                BlockState state=(BlockState)cache.geometryCell(profile,FLAT_PROOF_STATE,pos);
+                BlockState state=(BlockState)states.read(tile);
                 boolean cachedState=state!=null;
                 if (state==null) {
+                    pos = pos.immutable();
                     blockReads++;
                     state=context.level().getBlockState(pos); reads++;
                 } else flatStateCacheHits++;
@@ -834,7 +895,7 @@ public final class TraversalValidator {
                 boolean solid=kind!=OrdinaryBlockClassifier.BehaviorKind.UNSUPPORTED;
                 if (kind==OrdinaryBlockClassifier.BehaviorKind.YUUSHYA_STATE_SHAPE) yuushyaFlatProofCells++;
                 if (!cachedState && (solid || air))
-                    cache.putGeometryCell(profile,FLAT_PROOF_STATE,pos,state);
+                    cache.putGeometryCell(profile,FLAT_PROOF_STATE,pos,tile,state);
                 // Only behavior-proven full cubes qualify as floor support. Unknown
                 // shapes/path hooks fall back, and reloadable tags are rechecked even
                 // for cached states and the three ordinary air states.
@@ -1123,7 +1184,24 @@ public final class TraversalValidator {
         } else return null;
         double setupCost=action==TraversalEdge.Action.STEP?0.5:
                 action==TraversalEdge.Action.PRECISE_MOVE?0.35:action==TraversalEdge.Action.NATIVE_INTERACTION?1:0;
+        // During neighbour selection, prefer a landing with room to be pushed
+        // sideways. Use only support already in the scan. A lone stair remains
+        // fully traversable and this preference never changes a live verdict.
+        if (action == TraversalEdge.Action.STEP && dy > 0 && scan.cacheProfile != null
+                && !hasLateralSupport(to, scan.boxes)) setupCost += EXPOSED_STEP_COST;
         return new TraversalEdge(from,node(to),action,controls,start.distanceTo(to)+setupCost,scan.dependencies);
+    }
+
+    static boolean hasLateralSupport(Vec3 feet, List<AABB> boxes) {
+        return supportsPoint(boxes, feet.x - 1, feet.y, feet.z) && supportsPoint(boxes, feet.x + 1, feet.y, feet.z)
+                || supportsPoint(boxes, feet.x, feet.y, feet.z - 1) && supportsPoint(boxes, feet.x, feet.y, feet.z + 1);
+    }
+
+    private static boolean supportsPoint(List<AABB> boxes, double x, double y, double z) {
+        for (AABB box : boxes)
+            if (Math.abs(box.maxY - y) <= EPSILON && box.minX <= x && box.maxX >= x
+                    && box.minZ <= z && box.maxZ >= z) return true;
+        return false;
     }
 
     @Nullable
@@ -1219,7 +1297,25 @@ public final class TraversalValidator {
         return clearSweep(from,to,envelope,scan);
     }
 
-    private record CachedCell(List<AABB> boxes,BlockPathTypes type,boolean fluid,boolean ordinaryStair) { }
+    private record CachedCell(List<AABB> boxes,BlockPathTypes type,boolean fluid,boolean ordinaryStair) {
+        private static final CachedCell OPEN = new CachedCell(List.of(), BlockPathTypes.OPEN, false, false);
+        private static final CachedCell WALKABLE = new CachedCell(List.of(), BlockPathTypes.WALKABLE, false, false);
+
+        static CachedCell of(List<AABB> boxes, BlockPathTypes type, boolean fluid, boolean stair) {
+            if (!fluid && !stair && boxes.isEmpty()) {
+                if (type == BlockPathTypes.OPEN) return OPEN;
+                if (type == BlockPathTypes.WALKABLE) return WALKABLE;
+            }
+            return new CachedCell(boxes, type, fluid, stair);
+        }
+    }
+
+    /** The two canonical vanilla shapes need no moved voxel grid or box enumeration. */
+    static List<AABB> collisionBoxes(VoxelShape shape, BlockPos position) {
+        if (shape == Shapes.empty()) return List.of();
+        if (shape == Shapes.block()) return List.of(new AABB(position));
+        return shape.move(position.getX(), position.getY(), position.getZ()).toAabbs();
+    }
     /** New ordinary-solid entries recheck state tags and audited geometry on every cache hit. */
     private record OrdinarySolidCell(BlockState state,OrdinaryBlockClassifier.BehaviorKind kind,CachedCell cell) { }
 
@@ -1227,6 +1323,7 @@ public final class TraversalValidator {
     private final class ShapeScan implements AutoCloseable {
         final Mob mob;
         final AABB area;
+        final AABB inclusionBounds;
         final double feetY;
         final List<AABB> boxes = new ArrayList<>();
         final List<AABB> hazards = new ArrayList<>();
@@ -1234,6 +1331,9 @@ public final class TraversalValidator {
         final boolean doorAbility;
         final boolean retainGeometry;
         final MovementProfile cacheProfile;
+        private final BlockPos.MutableBlockPos position = new BlockPos.MutableBlockPos();
+        private final BlockPos.MutableBlockPos pathPosition = new BlockPos.MutableBlockPos();
+        private final NavigationGraphCache.CellReader independentCells, projectedCells;
         long fingerprint=0xcbf29ce484222325L;
         final Map<NavigationGraphCache.TileKey,Long> dependencies = new HashMap<>();
         final int minX,maxX,minY,maxY,minZ,maxZ;
@@ -1262,8 +1362,12 @@ public final class TraversalValidator {
         }
         ShapeScan(Mob mob,AABB area,double feetY,boolean retainGeometry,MovementProfile cacheProfile) {
             this.mob=mob; this.area=area; this.feetY=feetY;
+            inclusionBounds = area.inflate(EPSILON);
             this.retainGeometry=retainGeometry;
             this.cacheProfile=cacheProfile;
+            independentCells = cacheProfile == null ? null
+                    : cache.new CellReader(cacheProfile, CONTEXT_INDEPENDENT_FEET, position);
+            projectedCells = cacheProfile == null ? null : cache.new CellReader(cacheProfile, feetY, position);
             doorAbility=mob.getNavigation() instanceof GroundPathNavigation ground && ground.getNodeEvaluator().canOpenDoors()
                     && mob.goalSelector.getAvailableGoals().stream().anyMatch(goal -> goal.getGoal() instanceof OpenDoorGoal);
             // The one-block read extension includes fences, moving shapes, and neighbour lookups.
@@ -1278,10 +1382,11 @@ public final class TraversalValidator {
             if (hardLimited) return;
             int blocks=0,shapes=0,cells=0;
             ReadSlice readSlice=new ReadSlice();
+            ProjectedCollisionContext collision = null;
             while (!done && blocks<BLOCK_BATCH && shapes<SHAPE_BATCH && cells<CACHED_CELL_BATCH) {
                 if (boxIndex < pending.size()) {
                     AABB box=pending.get(boxIndex);
-                    boolean included=box.intersects(area.inflate(EPSILON));
+                    boolean included=box.intersects(inclusionBounds);
                     if (included && retainGeometry) {
                         if (boxes.size()>=MAX_LOCAL_BOXES) { hardLimited=limited=true; return; }
                         if (!reserve(1+(pendingDoor && !doors.contains(box)?1:0))) return;
@@ -1303,7 +1408,7 @@ public final class TraversalValidator {
                 }
                 lease.release(pending.size()); pending=List.of(); boxIndex=0;
                 if (y>maxY) { done=true; break; }
-                BlockPos pos=new BlockPos(x,y,z);
+                BlockPos pos=position.set(x,y,z);
                 if (!readSlice.loaded(pos)) { waiting=true; return; }
                 long version=readSlice.version(pos);
                 NavigationGraphCache.TileKey tile=readSlice.tile;
@@ -1312,40 +1417,42 @@ public final class TraversalValidator {
                     if (!reserve(1)) return;
                     dependencies.put(tile,version);
                 }
-                Object independentCached=cacheProfile==null?null:cache.geometryCell(cacheProfile,CONTEXT_INDEPENDENT_FEET,pos);
+                Object independentCached = independentCells == null ? null : independentCells.read(tile);
                 CachedCell cell=cachedCell(independentCached,pos,readSlice);
-                if (cell==null && cacheProfile!=null && !(independentCached instanceof OrdinarySolidCell))
-                    cell=cachedCell(cache.geometryCell(cacheProfile,feetY,pos),pos,readSlice);
+                if (cell==null && projectedCells!=null && !(independentCached instanceof OrdinarySolidCell))
+                    cell=cachedCell(projectedCells.read(tile),pos,readSlice);
                 if (cell==null) {
                     // A fresh general scan may invoke an unknown mod's callbacks. Never
                     // reuse an earlier Yuushya observation across those calls.
                     readSlice.clearOrdinaryShapes();
+                    pos = pos.immutable(); // callbacks and persistent keys must never see the moving probe
                     blockReads++;
                     var state=context.level().getBlockState(pos);
                     if (jumpMotionChecks && new AABB(pos).intersects(area)
                             && (state.getBlock().getSpeedFactor() != 1.0F || state.is(Blocks.COBWEB)
                             || state.is(Blocks.SCAFFOLDING) || state.is(BlockTags.CLIMBABLE)))
                         jumpMotionBlocked = true;
-                    BlockPathTypes type=WalkNodeEvaluator.getBlockPathTypeStatic(context.level(),pos.mutable());
+                    BlockPathTypes type=WalkNodeEvaluator.getBlockPathTypeStatic(context.level(),pathPosition.set(pos));
                     shapeQueries++;
-                    VoxelShape shape=state.getCollisionShape(context.level(),pos,new ProjectedCollisionContext(mob,feetY));
-                    List<AABB> shapeBoxes=shape.move(x,y,z).toAabbs();
+                    if (collision == null || !collision.matches(mob)) collision = new ProjectedCollisionContext(mob, feetY);
+                    VoxelShape shape=state.getCollisionShape(context.level(),pos,collision);
+                    List<AABB> shapeBoxes=collisionBoxes(shape,pos);
                     // The third-party callback itself is indivisible; reject its oversized result
                     // before retaining it across a scheduler slice.
                     if (shapeBoxes.size()>MAX_LOCAL_BOXES) { hardLimited=limited=true; return; }
                     boolean ordinaryStair=state.getBlock().getClass()==StairBlock.class
                             && BuiltInRegistries.BLOCK.getKey(state.getBlock()).getNamespace().equals("minecraft");
-                    cell=new CachedCell(shapeBoxes,type,!state.getFluidState().isEmpty(),ordinaryStair);
+                    cell=CachedCell.of(shapeBoxes,type,!state.getFluidState().isEmpty(),ordinaryStair);
                     if (cacheProfile!=null && shapeBoxes.size()<=SHAPE_BATCH) {
                         Class<?> blockClass=state.getBlock().getClass();
                         if (blockClass.getName().startsWith("net.minecraft.world.level.block.")) {
                             boolean independent=blockClass==net.minecraft.world.level.block.Block.class
                                     || blockClass==net.minecraft.world.level.block.AirBlock.class;
-                            cache.putGeometryCell(cacheProfile,independent?CONTEXT_INDEPENDENT_FEET:feetY,pos,cell);
+                            cache.putGeometryCell(cacheProfile,independent?CONTEXT_INDEPENDENT_FEET:feetY,pos,tile,cell);
                         } else if (type==BlockPathTypes.BLOCKED) {
                             OrdinaryBlockClassifier.BehaviorKind kind=OrdinaryBlockClassifier.ordinarySolidKind(state,shape);
                             if (kind!=OrdinaryBlockClassifier.BehaviorKind.UNSUPPORTED
-                                    && cache.putGeometryCell(cacheProfile,CONTEXT_INDEPENDENT_FEET,pos,
+                                    && cache.putGeometryCell(cacheProfile,CONTEXT_INDEPENDENT_FEET,pos,tile,
                                     new OrdinarySolidCell(state,kind,cell))) ordinarySolidCacheWrites++;
                         }
                     }
@@ -1385,8 +1492,17 @@ public final class TraversalValidator {
     }
 
     private static final class ProjectedCollisionContext extends EntityCollisionContext {
+        private final ItemStack held;
         ProjectedCollisionContext(Mob mob,double feetY) {
-            super(mob.isDescending(),feetY,mob.getMainHandItem(),mob::canStandOnFluid,mob);
+            this(mob, feetY, mob.getMainHandItem());
+        }
+        private ProjectedCollisionContext(Mob mob, double feetY, ItemStack held) {
+            super(mob.isDescending(),feetY,held,mob::canStandOnFluid,mob);
+            this.held = held;
+        }
+        // Only reused in one synchronous work unit for this mob at one projected height.
+        boolean matches(Mob mob) {
+            return isDescending() == mob.isDescending() && held == mob.getMainHandItem();
         }
     }
 
@@ -1419,26 +1535,37 @@ public final class TraversalValidator {
         return clearSweep(from,to,profile,scan,false);
     }
     private boolean clearSweep(Vec3 from,Vec3 to,MovementProfile profile,ShapeScan scan,boolean allowDoors) {
-        AABB start=bodyAt(profile,from).deflate(EPSILON),end=bodyAt(profile,to).deflate(EPSILON);
-        if (!inside(start.minmax(end))) return false;
-        Vec3 center=start.getCenter(), finish=end.getCenter();
-        double halfX=start.getXsize()/2,halfY=start.getYsize()/2,halfZ=start.getZsize()/2;
+        AABB start = bodyAt(profile, from).deflate(EPSILON);
+        AABB end = from.equals(to) ? start : bodyAt(profile, to).deflate(EPSILON);
+        AABB bounds = start == end ? start : start.minmax(end);
+        if (!inside(bounds)) return false;
         for (AABB box : scan.boxes) {
             if (allowDoors && scan.doors.contains(box)) continue;
-            if (start.intersects(box) || end.intersects(box)
-                    || box.inflate(halfX,halfY,halfZ).clip(center,finish).isPresent()) return false;
+            if (intersectsSweep(start, end, bounds, box)) return false;
         }
-        AABB swept=start.minmax(end).expandTowards(0,-0.01,0);
+        if (scan.hazards.isEmpty()) return true;
+        AABB swept=bounds.expandTowards(0,-0.01,0);
         for (AABB hazard : scan.hazards) if (hazard.intersects(swept)) return false;
         return true;
     }
 
+    static boolean intersectsSweep(AABB start, AABB end, AABB bounds, AABB box) {
+        if (start == end) return start.intersects(box);
+        // A conservative bound including vanilla clip's 1e-7 face tolerance.
+        // Avoid allocating a dilated box and clip workspace for every floor block.
+        double pad = EPSILON * .5;
+        if (!box.intersects(bounds.minX - pad, bounds.minY - pad, bounds.minZ - pad,
+                bounds.maxX + pad, bounds.maxY + pad, bounds.maxZ + pad)) return false;
+        return start.intersects(box) || end.intersects(box)
+                || box.inflate(start.getXsize()/2, start.getYsize()/2, start.getZsize()/2)
+                    .clip(start.getCenter(), end.getCenter()).isPresent();
+    }
+
     private static boolean crossesDoor(Vec3 from,Vec3 to,MovementProfile profile,ShapeScan scan) {
+        if (scan.doors.isEmpty()) return false;
         AABB start=bodyAt(profile,from).deflate(EPSILON),end=bodyAt(profile,to).deflate(EPSILON);
-        for (AABB door : scan.doors)
-            if (start.intersects(door) || end.intersects(door)
-                    || door.inflate(start.getXsize()/2,start.getYsize()/2,start.getZsize()/2)
-                    .clip(start.getCenter(),end.getCenter()).isPresent()) return true;
+        AABB bounds = start.minmax(end);
+        for (AABB door : scan.doors) if (intersectsSweep(start, end, bounds, door)) return true;
         return false;
     }
 
@@ -1525,7 +1652,10 @@ public final class TraversalValidator {
                 ordinaryRevision=cache.revision();
             }
             long reads=ordinaryBlocks.shapeReads(),hits=ordinaryBlocks.shapeBatchHits();
-            OrdinaryBlockClassifier.BehaviorKind kind=ordinaryBlocks.classify(state,context.level(),pos);
+            // Only the exact vanilla Block class is guaranteed to need no external shape callback here.
+            BlockPos query = state.getBlock().getClass() == net.minecraft.world.level.block.Block.class
+                    ? pos : pos.immutable();
+            OrdinaryBlockClassifier.BehaviorKind kind=ordinaryBlocks.classify(state,context.level(),query);
             yuushyaShapeReads+=ordinaryBlocks.shapeReads()-reads;
             yuushyaShapeBatchHits+=ordinaryBlocks.shapeBatchHits()-hits;
             return kind;

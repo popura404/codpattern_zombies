@@ -21,21 +21,35 @@ public record RoutePlan(UUID id, UUID targetId, Vec3 targetSnapshot, MovementPro
         edges = List.copyOf(edges); portals = List.copyOf(portals); dependencies = Map.copyOf(dependencies);
     }
 
+    /** A guided leg can end at a handoff while the intent still names the distant player. */
+    boolean intermediate() {
+        return !edges.isEmpty() && edges.get(edges.size() - 1).to().feet().distanceToSqr(targetSnapshot)
+                > NavigationTuning.EPSILON * NavigationTuning.EPSILON;
+    }
+
     /** Every persistent holder retains the same payload; execution cursors never duplicate its charge. */
     public Retention retain() { return reservation.retain(); }
 
     public static final class Reservation {
         private final NavigationGraphCache.TransientLease memory;
+        private final RouteEdgePool.References shared;
         private int holders;
         private boolean released;
-        Reservation(NavigationGraphCache.TransientLease memory) { this.memory = memory; }
+        Reservation(NavigationGraphCache.TransientLease memory) { this(memory, null); }
+        Reservation(NavigationGraphCache.TransientLease memory, RouteEdgePool.References shared) {
+            this.memory = memory;
+            this.shared = shared;
+        }
         private Retention retain() {
             if (released && memory != null) throw new IllegalStateException("Route payload has already been released");
             holders++;
             return new Retention(this);
         }
         private void release() {
-            if (--holders == 0 && memory != null) { released = true; memory.close(); }
+            if (--holders != 0 || memory == null) return;
+            released = true;
+            if (shared != null) shared.close();
+            memory.close();
         }
     }
     public static final class Retention implements AutoCloseable {

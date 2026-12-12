@@ -8,6 +8,7 @@ import com.cdp.codpattern.app.zombies.model.ZombiesWaveDefinition;
 import com.cdp.codpattern.app.zombies.model.ZombiesWaveMobEntry;
 import com.cdp.codpattern.app.zombies.runtime.ZombiesWaveRuntimeState;
 import com.cdp.codpattern.app.zombies.service.navigation.NavigationContext;
+import com.cdp.codpattern.app.zombies.service.navigation.LayeredNavigationRuntime;
 import com.cdp.codpattern.config.zombies.ZombiesRulesConfig;
 import com.cdp.codpattern.config.zombies.ZombiesRulesRepository;
 import net.minecraft.resources.ResourceKey;
@@ -42,6 +43,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 public final class ZombiesMobSpawnService {
@@ -85,6 +87,7 @@ public final class ZombiesMobSpawnService {
     private RoomId navigationRoom;
     private ServerLevel navigationLevel;
     private AABB navigationBounds;
+    private Predicate<ServerPlayer> navigationMembership;
 
     public ZombiesMobSpawnService() {
         this(ModeEntityOwnershipRegistry.instance(), null);
@@ -229,12 +232,19 @@ public final class ZombiesMobSpawnService {
 
     /** Production maps and test fixtures both provide their actual finite navigation domain. */
     public void configureNavigationContext(RoomId roomId, ServerLevel level, AABB bounds) {
-        if (Objects.equals(navigationRoom, roomId) && navigationLevel == level && Objects.equals(navigationBounds, bounds)) return;
+        configureNavigationContext(roomId, level, bounds, null);
+    }
+
+    public void configureNavigationContext(RoomId roomId, ServerLevel level, AABB bounds,
+            Predicate<ServerPlayer> playerMembership) {
+        if (Objects.equals(navigationRoom, roomId) && navigationLevel == level && Objects.equals(navigationBounds, bounds)
+                && navigationMembership == playerMembership) return;
         navigationRoom = roomId; navigationLevel = level; navigationBounds = bounds;
+        navigationMembership = playerMembership;
         groundNavigation.configureContext(new NavigationContext(
                 roomId, level, bounds, survivorTargetSupplier,
-                mob -> ownershipRegistry.roomIdOf(mob).map(owned -> owned.encode().equals(roomId.encode())).orElse(false),
-                UUID.randomUUID()));
+                mob -> roomId.equals(ownershipRegistry.roomIdOf(mob).orElse(null)),
+                UUID.randomUUID(), playerMembership));
     }
 
     public ZombiesGroundNavigationService.SearchMetrics navigationMetrics() {
@@ -683,9 +693,8 @@ public final class ZombiesMobSpawnService {
     }
 
     static boolean isEligibleRoomSurvivor(Mob mob, ServerPlayer player) {
-        if (ZombiesGroundNavigationService.usesLayered(mob)) {
-            return ZombiesGroundNavigationService.isLayeredTargetEligible(mob, player);
-        }
+        var runtime = LayeredNavigationRuntime.of(mob);
+        if (runtime != null) return runtime.eligible(mob, player);
         if (mob == null || player == null || !player.isAlive() || player.isSpectator()) {
             return false;
         }
@@ -1142,16 +1151,16 @@ public final class ZombiesMobSpawnService {
 
         @Override
         public void start() {
-            refreshTarget();
+            refreshTarget(LayeredNavigationRuntime.of(mob));
         }
 
         @Override
         public void tick() {
-            if (ZombiesGroundNavigationService.isInstalled(mob)) {
+            var runtime = LayeredNavigationRuntime.of(mob);
+            if (runtime != null || ZombiesGroundNavigationService.hasLegacyObserver(mob)) {
                 long now = mob.level().getGameTime();
-                if (now >= nextGroundScan || !isCurrentRoomTarget(mob.getTarget())
-                        || !containsCurrentTarget(safeTargets())) {
-                    refreshTarget();
+                if (now >= nextGroundScan || !hasValidGroundTarget(runtime)) {
+                    refreshTarget(runtime);
                     nextGroundScan = now + ROOM_MONSTER_TARGET_REFRESH_INTERVAL_TICKS;
                 }
                 return;
@@ -1163,8 +1172,16 @@ public final class ZombiesMobSpawnService {
                 }
                 return;
             }
-            refreshTarget();
+            refreshTarget(null);
             nextScanDelay = ROOM_MONSTER_TARGET_REFRESH_INTERVAL_TICKS;
+        }
+
+        private boolean hasValidGroundTarget(LayeredNavigationRuntime runtime) {
+            LivingEntity current = mob.getTarget();
+            if (runtime == null) return isCurrentRoomTarget(current) && containsCurrentTarget(safeTargets());
+            // Live room membership covers removal and replacement in this very tick.
+            return current instanceof ServerPlayer player && player.getUUID().equals(currentRoomTargetId)
+                    && runtime.eligible(mob, player);
         }
 
         @Override
@@ -1179,27 +1196,31 @@ public final class ZombiesMobSpawnService {
             }
         }
 
-        private void refreshTarget() {
-            List<ServerPlayer> targets = safeTargets();
+        private void refreshTarget(LayeredNavigationRuntime runtime) {
             LivingEntity currentTarget = mob.getTarget();
             // The room planner can select a reachable survivor after proving the previous
             // target disconnected. Adopt that eligible association before nearest-player selection.
-            if (ZombiesGroundNavigationService.usesLayered(mob)
-                    && currentTarget instanceof ServerPlayer player && isEligibleRoomSurvivor(player)) {
-                currentRoomTargetId = player.getUUID();
+            if (runtime != null && currentTarget instanceof ServerPlayer player && runtime.eligible(mob, player)) {
+                adopt(player);
+                return;
             }
-            if (isCurrentRoomTarget(currentTarget) && containsCurrentTarget(targets)) {
+            List<ServerPlayer> targets = safeTargets();
+            if (runtime == null && isCurrentRoomTarget(currentTarget) && containsCurrentTarget(targets)) {
+                // Preserve native refresh rules, including the Warden's anger and dig cooldown.
                 applyRoomTargetSpecialRules(mob, (ServerPlayer) currentTarget);
                 mob.setTarget(currentTarget);
                 return;
             }
-            Optional<ServerPlayer> nextTarget = nearestRoomSurvivor(targets);
-            currentRoomTargetId = nextTarget.map(ServerPlayer::getUUID).orElse(null);
-            nextTarget.ifPresent(target -> applyRoomTargetSpecialRules(mob, target));
-            mob.setTarget(nextTarget.orElse(null));
-            if (nextTarget.isEmpty()) {
+            nearestRoomSurvivor(targets).ifPresentOrElse(this::adopt, () -> {
+                currentRoomTargetId = null;
                 clearRoomTarget(mob);
-            }
+            });
+        }
+
+        private void adopt(ServerPlayer player) {
+            currentRoomTargetId = player.getUUID();
+            applyRoomTargetSpecialRules(mob, player);
+            mob.setTarget(player);
         }
 
         private static void clearRoomTarget(PathfinderMob mob) {
@@ -1230,9 +1251,10 @@ public final class ZombiesMobSpawnService {
             if (currentRoomTargetId == null) {
                 return false;
             }
-            return targets.stream()
-                    .filter(Objects::nonNull)
-                    .anyMatch(candidate -> currentRoomTargetId.equals(candidate.getUUID()));
+            for (ServerPlayer candidate : targets) {
+                if (candidate != null && currentRoomTargetId.equals(candidate.getUUID())) return true;
+            }
+            return false;
         }
 
         private List<ServerPlayer> safeTargets() {

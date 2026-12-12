@@ -64,6 +64,7 @@ def navigationDoors = project.hasProperty('navigationDoors')
 def navigationRaid = project.hasProperty('navigationRaid')
 def navigationScaledRoutes = project.hasProperty('navigationScaledRoutes')
 def navigationArrival = project.hasProperty('navigationArrival')
+def navigationLongRange = project.hasProperty('navigationLongRange')
 def navigationRetarget = project.hasProperty('navigationRetarget')
 def navigationStairs = project.hasProperty('navigationStairs')
 def navigationYuushya = project.hasProperty('navigationYuushya')
@@ -88,13 +89,13 @@ if (project.hasProperty('navigationStairFloor') && !navigationStairs) {
 def navigationDiagnostic = navigationReference || navigationDropMatrix || navigationDropChanges || navigationDropShapes || navigationLifecycle
         || navigationDropSurfaces || navigationDropContext || navigationRoomLifecycle
         || navigationQualification || navigationChunks || navigationDoors || navigationRaid || navigationScaledRoutes
-        || navigationArrival || navigationRetarget || navigationStairs
+        || navigationArrival || navigationRetarget || navigationStairs || navigationLongRange
 def navigationVerification = navigationRegression || navigationDiagnostic || navigationMultiRoomLoad || navigationLoadSize != null
 def selectedTestGroups = [backpackGameTests, barrierGroupRulesGameTests, navigationLoadSize != null,
                           navigationMultiRoomLoad, navigationRegression, navigationReference, navigationDropMatrix, navigationDropChanges, navigationDropShapes, navigationLifecycle,
                           navigationDropSurfaces, navigationDropContext, navigationRoomLifecycle,
                           navigationQualification, navigationChunks, navigationDoors, navigationRaid, navigationScaledRoutes,
-                          navigationArrival, navigationRetarget, navigationStairs,
+                          navigationArrival, navigationRetarget, navigationStairs, navigationLongRange,
                           project.hasProperty('forceEndGameTests')]
 if (selectedTestGroups.count { it } > 1) {
     throw new GradleException('Choose exactly one GameTest namespace group')
@@ -117,6 +118,7 @@ try {
     throw new GradleException('navigationSeed must be a signed 64-bit integer')
 }
 def navigationScenario = navigationStairs ? 'stairs'
+        : navigationLongRange ? 'long-range'
         : navigationRetarget ? 'retarget'
         : navigationArrival ? 'arrival'
         : navigationScaledRoutes ? 'scaled-routes'
@@ -136,6 +138,7 @@ def navigationScenario = navigationStairs ? 'stairs'
         : navigationMultiRoomLoad ? 'multi'
         : navigationLoadSize ?: 'regression'
 def navigationHolder = navigationStairs ? 'codpattern_navigation_stairs'
+        : navigationLongRange ? 'codpattern_navigation_long_range'
         : navigationRetarget ? 'codpattern_navigation_retarget'
         : navigationArrival ? 'codpattern_navigation_arrival'
         : navigationScaledRoutes ? 'codpattern_navigation_scaled_routes'
@@ -242,6 +245,7 @@ tasks.register('syncGameTestStructures', Copy) {
     group = 'verification'
     description = 'Copy addon-owned GameTest templates into the isolated addon test directory.'
     from layout.projectDirectory.dir('src/main/resources/gameteststructures')
+    if (navigationLongRange) from layout.projectDirectory.dir('src/test/resources/gameteststructures')
     into new File(gameTestRunDirectory, 'gameteststructures')
     include '**/*.snbt'
 }
@@ -293,6 +297,16 @@ tasks.register('syncZombiesDeployGameTestClasses', Sync) {
         dependsOn tasks.named('testClasses')
         from sourceSets.test.output.classesDirs
         include 'com/cdp/codpattern/app/zombies/deploy/**'
+        if (navigationLongRange || navigationRetarget) {
+            include 'com/cdp/codpattern/app/zombies/gametest/ZombiesNavigationTestWave*'
+        }
+        if (navigationRetarget) {
+            include 'com/cdp/codpattern/app/zombies/gametest/ZombiesNavigationPursuitGameTests*'
+        } else if (navigationLongRange) {
+            include 'com/cdp/codpattern/app/zombies/gametest/ZombiesNavigationLongRange*'
+        } else if (navigationArrival) {
+            include 'com/cdp/codpattern/app/zombies/service/navigation/ZombiesNavigationPassageGameTests*'
+        }
     }
     into layout.buildDirectory.dir('gametest/deploy-tests')
 }
@@ -319,7 +333,9 @@ tasks.matching { it.name == 'runGameTestServer' }.configureEach {
             worldProperties.setProperty('level-name', 'world')
             propertiesFile.withOutputStream { worldProperties.store(it, 'Isolated navigation GameTest world; actual world settings are verified on ServerStartedEvent.') }
             new File(navigationResultsDirectory, 'requested-server.properties').bytes = propertiesFile.bytes
-            def expected = navigationRegression || navigationDiagnostic ? sourceSets.main.allJava.files.findAll {
+            def navigationSources = navigationRetarget || navigationArrival || navigationLongRange
+                    ? sourceSets.main.allJava + sourceSets.test.allJava : sourceSets.main.allJava
+            def expected = navigationRegression || navigationDiagnostic ? navigationSources.files.findAll {
                 it.getText('UTF-8').contains('@GameTestHolder("' + navigationHolder + '")')
             }.sum { (it.getText('UTF-8') =~ /@GameTest\(/).count } : 1
             extensions.extraProperties.set('navigationExpectedTests', expected)
@@ -596,7 +612,8 @@ tasks.register('runZombiesNavigationCompatSuite') {
     dependsOn 'runZombiesNavigationProgressTrackerCompatTest', 'runZombiesMobRecycleProgressCompatTest',
             'runZombiesGroundSpawnPolicyCompatTest', 'runZombiesWaveRuntimeStaticContractCompatTest'
     dependsOn 'runTraversalMathCompatTest', 'runRouteProgressCompatTest', 'runNavigationPlannerCompatTest',
-            'runNativePathCompatTest', 'runZombiesNavigationTimingCompatTest'
+            'runNativePathCompatTest', 'runPursuitPolicyCompatTest', 'runCollisionSweepCompatTest',
+            'runZombiesNavigationTimingCompatTest'
 }
 
 tasks.register('runZombiesNavigationTimingCompatTest', JavaExec) {
@@ -631,12 +648,14 @@ tasks.register('runNavigationPlannerCompatTest', JavaExec) {
     dependsOn tasks.named('testClasses')
 }
 
-tasks.register('runNativePathCompatTest', JavaExec) {
-    group = 'verification'
-    workingDir = project.projectDir
-    classpath = splitCompatTestClasspath
-    mainClass = 'com.cdp.codpattern.app.zombies.service.navigation.NativePathCompatTest'
-    dependsOn tasks.named('testClasses')
+['NativePathCompatTest', 'PursuitPolicyCompatTest', 'CollisionSweepCompatTest'].each { testName ->
+    tasks.register("run${testName}", JavaExec) {
+        group = 'verification'
+        workingDir = project.projectDir
+        classpath = splitCompatTestClasspath
+        mainClass = "com.cdp.codpattern.app.zombies.service.navigation.${testName}"
+        dependsOn tasks.named('testClasses')
+    }
 }
 
 tasks.register('runZombiesForceEndCompatSuite', JavaExec) {

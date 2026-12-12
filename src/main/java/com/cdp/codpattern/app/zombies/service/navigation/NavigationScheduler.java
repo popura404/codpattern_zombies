@@ -54,6 +54,8 @@ public final class NavigationScheduler {
     public interface Work {
         void advance(Budget budget);
         boolean finished();
+        /** A failed reservation can consume work even though a retry this tick cannot help. */
+        default boolean waitUntilNextTick() { return false; }
     }
     public record Metrics(int expansions, int geometry, int slices, long elapsedNanos) { }
     public enum UnitKind { GEOMETRY, SEARCH, RECONSTRUCT }
@@ -172,7 +174,8 @@ public final class NavigationScheduler {
                     RoomQueue currentRoom = rooms.get(roomId);
                     if (work.finished() && currentRoom != null && currentRoom.jobs.get(mobId) == work) cancel(roomId, mobId);
                     // Retain deadline-limited work for borrowing, but do not poll waiting work again this tick.
-                    if (budget.expansionsUsed == 0 && budget.geometryUsed == 0 && finished < budget.deadlineNanos)
+                    if (work.waitUntilNextTick()
+                            || budget.expansionsUsed == 0 && budget.geometryUsed == 0 && finished < budget.deadlineNanos)
                         waiting.add(work);
                     advanced = true;
                 }

@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.TreeSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /** Resumable room planner. There is no radius or accumulated-path-length cutoff. */
@@ -25,6 +26,7 @@ public final class NavigationPlanner implements AutoCloseable {
     private final NavigationGraphCache cache;
     private final TraversalValidator validator;
     private final NavigationScheduler scheduler;
+    private final RouteHints routeHints = new RouteHints();
     private final Map<UUID, Job> jobs = new HashMap<>();
     private final Map<UUID, ValidationJob> validations = new HashMap<>();
     private final Map<UUID, JumpValidationJob> jumpValidations = new HashMap<>();
@@ -34,6 +36,7 @@ public final class NavigationPlanner implements AutoCloseable {
     private boolean closed;
     private long requests, expansions, geometry, nanos, chunkWaits, resourceWaits;
     private long nextSearchGeneration;
+    private long nextScoutTicket;
     private long repairAttempts, repairSucceeded, repairFallbacks, reusedSuffixEdges;
     public record RepairStats(long attempts, long succeeded, long fallbacks, long reusedEdges) { }
     public RepairStats repairStats() { return new RepairStats(repairAttempts, repairSucceeded, repairFallbacks, reusedSuffixEdges); }
@@ -59,11 +62,14 @@ public final class NavigationPlanner implements AutoCloseable {
     public NavigationGraphCache cache() { return cache; }
     public TraversalValidator validator() { return validator; }
     public int requestCount() { return jobs.size(); }
+    boolean hasRequest(UUID mobId) { return jobs.containsKey(mobId); }
     public int searchRecordCount() { return searchRecords; }
     /** New graph records, not retries or charged work units, establish ongoing search activity. */
     public record SearchProgress(long generation, long discoveredNodes, boolean active) { }
     public SearchProgress searchProgress(UUID mobId) {
-        Job job = jobs.get(mobId);
+        return searchProgress(jobs.get(mobId));
+    }
+    private static SearchProgress searchProgress(Job job) {
         if (job == null || job.search == null) return null;
         Search search = job.search;
         PlanningResult current = search.result();
@@ -81,24 +87,42 @@ public final class NavigationPlanner implements AutoCloseable {
         Search search = job.search;
         PendingDescription pending = search.pendingDescription();
         return destination + ", snapshot=" + search.target + ", completionFrozen=" + search.goalFrozen
-                + ", generation=" + search.generation + ", discovered=" + search.discoveredNodes
+                + ", generation=" + search.generation + ", start=" + search.start.feet()
+                + ", guided=" + (search.guide != null) + ", discovered=" + search.discoveredNodes
                 + ", records=" + search.records.size() + ", frontier=" + search.frontier.size()
                 + ", scans=" + search.pending.size() + ", details=" + search.details.size() + ", deferred=" + search.deferred.size()
                 + ", scan=" + pending + ", refining=" + (search.reconstructionCursor != null);
     }
     private record PendingDescription(Vec3 feet, TraversalValidator.ScanStatus status, boolean terminal) { }
     public TraversalValidator.Verdict requestValidation(Mob mob, TraversalEdge edge, MovementProfile profile) {
+        return requestValidation(mob, edge, profile, 0);
+    }
+    /** A positive tolerance requires proof of standing at the departure before moving onward. */
+    TraversalValidator.Verdict requestValidation(Mob mob, TraversalEdge edge, MovementProfile profile,
+            double departureTolerance) {
         if (closed || !context.owns(mob)) return TraversalValidator.Verdict.UNKNOWN;
         cancelJumpValidation(mob.getUUID());
         ValidationJob existing = validations.get(mob.getUUID());
         if (existing != null && !existing.arrival && existing.edge.equals(edge) && existing.profile.equals(profile)
+                && (departureTolerance == 0 || existing.arrivalTolerance == departureTolerance
+                    && validator.arrivalSnapshotApplies(existing.cursor))
                 && !(existing.done && existing.verdict == TraversalValidator.Verdict.UNKNOWN))
             return existing.currentVerdict();
         cancelValidation(mob.getUUID());
-        ValidationJob job = new ValidationJob(mob, edge, profile);
+        ValidationJob job = new ValidationJob(mob, edge, profile, departureTolerance);
         validations.put(mob.getUUID(), job); scheduler.submit(context.lifecycleId(), job.queueId, job);
         return TraversalValidator.Verdict.UNKNOWN;
     }
+    /** The original sweep is still good for motion along it. A crowd can push
+     * a waiting body outside that sweep, requiring a fresh departure. */
+    boolean recheckAfterQueue(Mob mob) {
+        ValidationJob proof = validations.get(mob.getUUID());
+        if (proof == null || proof.arrival || validator.sameDeparture(proof.cursor)) return false;
+        cancelValidation(mob.getUUID());
+        requestValidation(mob, proof.edge, proof.profile);
+        return true;
+    }
+
     public TraversalValidator.Verdict requestArrivalValidation(Mob mob, SurfaceNode node,
             MovementProfile profile, double tolerance) {
         if (closed || !context.owns(mob)) return TraversalValidator.Verdict.UNKNOWN;
@@ -149,58 +173,98 @@ public final class NavigationPlanner implements AutoCloseable {
     }
 
     public PlanningResult requestPlan(Mob mob, Vec3 target, UUID targetId, MovementProfile profile) {
+        return request(mob, target, targetId, profile, TargetMode.EXACT);
+    }
+
+    PlanningResult requestPursuit(Mob mob, Vec3 target, UUID targetId, MovementProfile profile) {
+        return request(mob, target, targetId, profile, TargetMode.PURSUIT);
+    }
+
+    /** MOVE can be owned by another goal for many ticks. Keep the latest continuous
+     * observation without retargeting the search or touching the supported goal. */
+    SearchProgress observePursuit(UUID mobId, UUID targetId, Vec3 position, boolean nativeAdvance) {
+        Job job = jobs.get(mobId);
+        if (job == null || job.search == null) return null;
+        if (job.mode == TargetMode.PURSUIT && job.targetId.equals(targetId)) {
+            PlanningResult.Status status = job.result().status();
+            if (nativeAdvance && status == PlanningResult.Status.PENDING && job.repair == null
+                    && PursuitPolicy.passedSearch(job.search.start.feet(), job.search.heuristicAnchor, job.mob.position())) {
+                // The mob is already walking from a better position. Do not
+                // spend the room budget finishing an obsolete approach.
+                cancelRequest(mobId);
+                return null;
+            }
+            if ((status == PlanningResult.Status.PENDING || status == PlanningResult.Status.READY)
+                    && PursuitPolicy.continuousSample(job.target, position))
+                job.target = position;
+        }
+        return searchProgress(job);
+    }
+
+    enum ApproachStatus { ORDINARY, READY, DRIFTING_ON_FLOOR }
+
+    /** A partial native route can drag the mob away from a costly search's start. */
+    ApproachStatus approachStatus(UUID mobId) {
+        Job job = jobs.get(mobId);
+        if (job == null) return ApproachStatus.ORDINARY;
+        PlanningResult result = job.result();
+        if (result.status() == PlanningResult.Status.READY) return ApproachStatus.READY;
+        if (!job.activated || result.status() != PlanningResult.Status.PENDING
+                || result.reason() == PlanningResult.Reason.RESOURCE_LIMITED) return ApproachStatus.ORDINARY;
+        // The tail of a wave can drift past a turn before it gets a search
+        // slot. Keep the same bounded native retry for both directions.
+        Vec3 start = job.startNode == null ? job.requestOrigin : job.startNode.feet();
+        boolean highGap = job.mode == TargetMode.PURSUIT && PursuitSearchOrder.spansFloors(job.target.y - start.y);
+        if (!highGap && (job.search == null || !job.search.preferAscent)) return ApproachStatus.ORDINARY;
+        return Math.abs(start.y - job.mob.getY()) <= 1 && start.distanceToSqr(job.mob.position()) >= 1
+                ? ApproachStatus.DRIFTING_ON_FLOOR : ApproachStatus.ORDINARY;
+    }
+
+    private enum TargetMode {
+        EXACT, PURSUIT;
+
+        boolean canRepair(Vec3 feet, Vec3 snapshot, Vec3 previous, Vec3 current, boolean nearTail) {
+            if (this == PURSUIT) return PursuitPolicy.keepApproach(feet, snapshot, previous, current, nearTail);
+            return snapshot.distanceToSqr(current) < 4 && Math.abs(snapshot.y - current.y) <= .25
+                    && NavigationGraphCache.TileKey.at(snapshot).equals(NavigationGraphCache.TileKey.at(current));
+        }
+    }
+
+    private PlanningResult request(Mob mob, Vec3 target, UUID targetId, MovementProfile profile, TargetMode mode) {
         if (closed) throw new IllegalStateException("Navigation planner is closed");
         if (!context.owns(mob) || !mob.isAlive() || !context.contains(mob.position()) || !context.contains(target))
             return PlanningResult.pending(PlanningResult.Reason.BUILD);
         Job previous = jobs.get(mob.getUUID());
-        if (previous != null && previous.targetId.equals(targetId) && previous.profile.equals(profile)
-                && previous.repair != null && (sameRepairTarget(previous.repair.target(), target)
-                        || previous.search != null && previous.search.completionInProgress())) {
-            previous.target = target; previous.activate(); return previous.result();
+        if (previous != null && previous.mode == mode && previous.targetId.equals(targetId)
+                && previous.profile.equals(profile) && previous.reuse(target)) {
+            if (!previous.activated) previous.activate();
+            return previous.result();
         }
-        if (previous != null && previous.targetId.equals(targetId) && previous.profile.equals(profile) && previous.repair != null) {
-            previous.fallbackRepair(); previous.target = target; previous.activate(); return previous.result();
-        }
-        if (previous != null && previous.targetId.equals(targetId) && previous.profile.equals(profile)
-                && previous.search != null && previous.search.goalFrozen && !previous.search.finished()) {
-            previous.retarget(target); previous.activate(); return previous.result();
-        }
-        if (previous != null && previous.targetId.equals(targetId) && previous.profile.equals(profile)
-                && previous.result().status() != PlanningResult.Status.READY
-                && previous.result().status() != PlanningResult.Status.UNREACHABLE
-                && NavigationGraphCache.TileKey.at(previous.target).equals(NavigationGraphCache.TileKey.at(target))
-                && Math.abs(previous.target.y - target.y) <= .25) {
-            previous.retarget(target); previous.activate(); return previous.result();
-        }
-        if (previous != null && previous.targetId.equals(targetId) && previous.profile.equals(profile)
-                && previous.target.distanceToSqr(target) <= .75 * .75
-                && Math.abs(previous.target.y - target.y) <= .25
-                && (previous.result().plan() == null || cache.valid(previous.result().plan().dependencies())))
-            { previous.activate(); return previous.result(); }
         cancelRequest(mob.getUUID());
         requests++;
-        Job job = new Job(mob, target, targetId, profile);
+        Job job = new Job(mob, target, targetId, profile, mode);
         jobs.put(mob.getUUID(), job); scheduler.submit(context.lifecycleId(), mob.getUUID(), job);
         return job.result();
-    }
-    private static boolean sameRepairTarget(Vec3 snapshot, Vec3 current) {
-        return snapshot.distanceToSqr(current) < 4 && Math.abs(snapshot.y - current.y) <= .25
-                && NavigationGraphCache.TileKey.at(snapshot).equals(NavigationGraphCache.TileKey.at(current));
     }
     private boolean allowed(UUID mobId, TraversalEdge edge) {
         Map<TraversalEdge, Long> exclusions = avoided.get(mobId);
         return exclusions == null || exclusions.getOrDefault(edge, 0L) <= context.level().getGameTime();
     }
-    /** Retain before the controller clears its owner; work starts only at its next requestPlan call. */
+    /** Retain before the controller clears its owner. Work starts at the next matching request. */
     public boolean prepareRepair(Mob mob, RoutePlan oldPlan, int edgeIndex, UUID targetId,
             Vec3 target, MovementProfile profile) {
-        if (closed || oldPlan == null || !mob.onGround() || !context.owns(mob) || !mob.isAlive()
+        if (closed || oldPlan == null || oldPlan.intermediate() || !mob.onGround() || !context.owns(mob) || !mob.isAlive()
                 || !oldPlan.targetId().equals(targetId) || !oldPlan.profile().equals(profile)
-                || !sameRepairTarget(oldPlan.targetSnapshot(), target) || edgeIndex + 1 >= oldPlan.edges().size()) return false;
+                || edgeIndex + 1 >= oldPlan.edges().size()) return false;
+        Job source = jobs.get(mob.getUUID());
+        TargetMode mode = source == null ? TargetMode.EXACT : source.mode;
+        Vec3 previous = source == null ? oldPlan.targetSnapshot() : source.target;
+        boolean nearTail = edgeIndex >= oldPlan.edges().size() - 2;
+        if (!mode.canRepair(mob.position(), oldPlan.targetSnapshot(), previous, target, nearTail)) return false;
         RouteSuffix suffix = new RouteSuffix(oldPlan, edgeIndex, cache, edge -> allowed(mob.getUUID(), edge));
         if (suffix.status() == RouteSuffix.Status.UNUSABLE) return false;
         cancelRequest(mob.getUUID());
-        Job job = new Job(mob, target, targetId, profile);
+        Job job = new Job(mob, target, targetId, profile, mode);
         job.repair = suffix; job.activated = false;
         jobs.put(mob.getUUID(), job); requests++; repairAttempts++;
         return true;
@@ -223,6 +287,7 @@ public final class NavigationPlanner implements AutoCloseable {
     public void invalidate(AABB bounds, String reason) {
         if (!context.bounds().inflate(1).intersects(bounds)) return;
         if (!cache.invalidate(bounds, reason)) return;
+        routeHints.clear();
         // Completed validation proofs recheck their dependencies through the same shared
         // scheduler; an invalidation callback never synchronously walks every deep shaft.
         for (ValidationJob validation : List.copyOf(validations.values())) validation.currentVerdict();
@@ -241,6 +306,7 @@ public final class NavigationPlanner implements AutoCloseable {
             NavigationGraphCache.FailureEvidence evidence) {
         cache.reportExecutionFailure(edge, profile, evidence);
         if (evidence != NavigationGraphCache.FailureEvidence.STATIC_COLLISION) return;
+        routeHints.forget(edge);
         for (ValidationJob validation : validations.values()) {
             if (!validation.arrival && validation.edge.equals(edge) && validation.profile.equals(profile))
                 cache.setFailureBaseline(edge, profile, validator.validationEvidence(validation.cursor));
@@ -288,6 +354,7 @@ public final class NavigationPlanner implements AutoCloseable {
         for (FailureProbeJob probe : failureProbes.values()) { probe.close(); scheduler.cancel(context.lifecycleId(), probe.queueId); }
         failureProbes.clear();
         avoided.clear();
+        routeHints.clear();
         cache.reset(); searchRecords = 0;
     }
     @Override public void close() {
@@ -296,14 +363,21 @@ public final class NavigationPlanner implements AutoCloseable {
     }
 
     private final class Job implements NavigationScheduler.Work {
+        private static final int MAX_SCOUT_WAIT = 400;
+        private static final int MAX_GUIDED_SEARCHES = 4;
         final Mob mob; Vec3 target; final UUID targetId; final MovementProfile profile;
+        final TargetMode mode;
+        final Vec3 requestOrigin;
         Search search;
+        StairSurvey survey;
         RouteSuffix repair;
         boolean activated = true;
         int repairEdges;
         PlanningResult initial = PlanningResult.pending(PlanningResult.Reason.BUILD);
         boolean cancelled;
         long nextLocateTick;
+        long scoutTicket, admittedAt;
+        Vec3 scoutOrigin;
         long finishedTick;
         TraversalValidator.LocateCursor startCursor, destinationCursor;
         SurfaceNode startNode;
@@ -315,8 +389,10 @@ public final class NavigationPlanner implements AutoCloseable {
             if (dependencyMemory.reserve(1)) readTiles.add(tile);
             else { conservativeDependencies = true; dependencyMemory.release(readTiles.size()); readTiles.clear(); }
         }
-        Job(Mob mob, Vec3 target, UUID targetId, MovementProfile profile) {
+        Job(Mob mob, Vec3 target, UUID targetId, MovementProfile profile, TargetMode mode) {
             this.mob = mob; this.target = target; this.targetId = targetId; this.profile = profile;
+            this.mode = mode;
+            requestOrigin = mob.position();
         }
         void activate() { activated = true; scheduler.submit(context.lifecycleId(), mob.getUUID(), this); }
         void retireReady() {
@@ -324,6 +400,44 @@ public final class NavigationPlanner implements AutoCloseable {
             scheduler.cancel(context.lifecycleId(), mob.getUUID());
         }
         PlanningResult result() { return search == null ? initial : search.result(); }
+        boolean reuse(Vec3 next) {
+            boolean completing = search != null && search.completionInProgress();
+            if (repair != null) {
+                if (!completing && !mode.canRepair(mob.position(), repair.target(), target, next, false))
+                    fallbackRepair();
+                target = next;
+                return true;
+            }
+            PlanningResult current = result();
+            if (current.plan() != null && !cache.valid(current.plan().dependencies())) return false;
+            if (mode == TargetMode.PURSUIT && current.status() != PlanningResult.Status.UNREACHABLE
+                    && current.status() != PlanningResult.Status.WAITING_CHUNK) {
+                // Discard a saturated search only after real displacement.
+                // Waiting alone never buys a fresh frontier or progress credit.
+                if (search != null && current.reason() == PlanningResult.Reason.RESOURCE_LIMITED
+                        && mob.position().distanceToSqr(search.start.feet())
+                            >= NavigationTuning.TILE_SIZE * NavigationTuning.TILE_SIZE)
+                    return false;
+                // Locate once and keep the supported destination. Never redirect a long
+                // search to a player's airborne feet on every jump frame.
+                Vec3 goal = current.plan() != null ? current.plan().targetSnapshot()
+                        : search == null ? target : search.target();
+                if (!PursuitPolicy.keepApproach(mob.position(), goal, target, next, false)) return false;
+                if (search != null || nextLocateTick > 0 && destinationCursor == null) target = next;
+                return true;
+            }
+            if (completing) {
+                retarget(next);
+                return true;
+            }
+            if (Math.abs(target.y - next.y) > .25) return false;
+            if (current.status() != PlanningResult.Status.READY && current.status() != PlanningResult.Status.UNREACHABLE
+                    && NavigationGraphCache.TileKey.at(target).equals(NavigationGraphCache.TileKey.at(next))) {
+                retarget(next);
+                return true;
+            }
+            return target.distanceToSqr(next) <= .75 * .75;
+        }
         void retarget(Vec3 newTarget) {
             target = newTarget;
             // Keep an in-flight locate cursor; restarting it each moving-player tick starves acquisition.
@@ -332,6 +446,101 @@ public final class NavigationPlanner implements AutoCloseable {
             if (search != null && repair == null && !search.retarget(newTarget)) restart();
         }
         @Override public boolean finished() { return cancelled || !activated || search != null && search.finished(); }
+        @Override public boolean waitUntilNextTick() {
+            return result().reason() == PlanningResult.Reason.RESOURCE_LIMITED;
+        }
+        /**
+         * Don't fill the room with identical cold frontiers. One nearby pursuer
+         * scouts, then a few peers at a time check the proposed steps. There is
+         * no dependency on a particular mob finishing, and no progress credit.
+         */
+        private boolean waitForScout(long tick) {
+            if (scoutOrigin != null || mode != TargetMode.PURSUIT || repair != null
+                    || PursuitSearchOrder.mode(mob.position(), target) == PursuitSearchOrder.Mode.LOCAL)
+                return false;
+            if (scoutTicket == 0) scoutTicket = ++nextScoutTicket;
+            int ahead = 0;
+            boolean exploring = false;
+            for (Job other : jobs.values()) {
+                if (other == this || other.scoutTicket == 0 || !targetId.equals(other.targetId)
+                        || other.result().status() != PlanningResult.Status.PENDING) continue;
+                boolean admitted = other.scoutOrigin != null;
+                if (!admitted && other.scoutTicket > scoutTicket) continue;
+                Vec3 origin = admitted ? other.scoutOrigin : other.mob.position();
+                if (!RouteHints.nearby(mob.position(), origin)) continue;
+                exploring |= admitted && (other.search == null || other.search.guide == null)
+                        && tick - other.admittedAt < MAX_SCOUT_WAIT;
+                if (++ahead >= MAX_GUIDED_SEARCHES) return deferLocate(tick);
+            }
+            // A scout working on a different landing must not stall followers
+            // who can already join a confirmed approach. Recheck after locate.
+            if (exploring && routeHints.find(mob.position(), target, context.level().getGameTime()) == null)
+                return deferLocate(tick);
+            // Own the slot through both resumable locate cursors. Preempting
+            // them halfway would repeatedly scan the same spawn and goal.
+            admittedAt = tick;
+            scoutOrigin = mob.position();
+            return false;
+        }
+        private boolean deferLocate(long tick) {
+            initial = PlanningResult.pending(PlanningResult.Reason.BUILD);
+            nextLocateTick = tick + 1;
+            return true;
+        }
+
+        // Check at the landing, not when the first mob starts looking. The
+        // rest of the wave may still be following partial native paths then.
+        private boolean hasWaitingGroup() {
+            if (jobs.size() <= MAX_GUIDED_SEARCHES) return false;
+            int peers = 0;
+            for (Job other : jobs.values()) {
+                if (other == this || other.mode != TargetMode.PURSUIT || !other.activated
+                        || !targetId.equals(other.targetId) || other.result().status() != PlanningResult.Status.PENDING
+                        || !RouteHints.nearby(startNode.feet(), other.mob.position())) continue;
+                if (++peers >= MAX_GUIDED_SEARCHES) return true;
+            }
+            return false;
+        }
+
+        private void releaseScout() {
+            scoutOrigin = null;
+            scoutTicket = 0;
+        }
+
+        private NeighborScan connection(SurfaceNode node, Vec3 to, boolean terminal) {
+            var cursor = terminal ? validator.beginConnection(mob, node, to, profile)
+                    : validator.beginSuggestedStep(mob, node, to, profile);
+            return new NeighborScan() {
+                private TraversalValidator.NeighborCursor fallback;
+                @Override public TraversalValidator.NeighborBatch advance(int units, long deadline) {
+                    if (fallback != null) return validator.advance(fallback, units, deadline);
+                    var batch = validator.advanceConnection(cursor, units, deadline);
+                    if (terminal || batch.status() != TraversalValidator.ScanStatus.COMPLETE) return batch;
+                    if (!batch.edges().isEmpty()) {
+                        TraversalEdge candidate = batch.edges().get(0);
+                        if (allowed(mob.getUUID(), candidate) && !cache.isFailed(candidate, profile)) return batch;
+                    }
+                    // The passage may narrow or the body may be different. Look for a
+                    // usable exit here before resuming the distant open frontier.
+                    cursor.close();
+                    // A failed step in a previously walked route can be a
+                    // narrow turn. Check its detailed exits here before a
+                    // wider search spends its budget on the surrounding floor.
+                    fallback = search.guide != null ? validator.beginNeighbours(mob, node, profile, node.version())
+                            : validator.beginCoarseNeighbours(mob, node, profile, node.version());
+                    return new TraversalValidator.NeighborBatch(List.of(), TraversalValidator.ScanStatus.PENDING,
+                            batch.workUsed());
+                }
+                // A hinted connection proves at most one exit. The normal search
+                // still owns a deferred full scan and cannot cache it as adjacency.
+                @Override public boolean exhaustive() { return terminal || fallback != null && fallback.exhaustive(); }
+                @Override public void close() { if (fallback == null) cursor.close(); else fallback.close(); }
+                @Override public boolean transfersMemory() { return true; }
+                @Override public boolean transferEdge(TraversalEdge edge, NavigationGraphCache.TransientLease destination) {
+                    return fallback == null ? cursor.transferEdge(edge, destination) : fallback.transferEdge(edge, destination);
+                }
+            };
+        }
         @Override public void advance(NavigationScheduler.Budget budget) {
             long before = System.nanoTime(); int e = budget.expansionsUsed(), g = budget.geometryUsed();
             var previousObserver = cache.observeReads(this::observeTile);
@@ -357,6 +566,7 @@ public final class NavigationPlanner implements AutoCloseable {
                         || !context.level().hasChunkAt(BlockPos.containing(target))) {
                     initial = PlanningResult.waitingChunk(); nextLocateTick = budget.serverTick() + 10; return;
                 }
+                if (waitForScout(budget.serverTick())) return;
                 if (startNode == null) {
                     if (startCursor == null) startCursor = validator.beginLocate(mob, mob.position(), profile);
                     long unitStarted = System.nanoTime();
@@ -368,7 +578,7 @@ public final class NavigationPlanner implements AutoCloseable {
                         initial = waiting(located.status()); return;
                     }
                     startNode = located.node(); startCursor.close(); startCursor = null;
-                    if (startNode == null) { startCursor = null; nextLocateTick = budget.serverTick() + 10; return; }
+                    if (startNode == null) { releaseScout(); nextLocateTick = budget.serverTick() + 10; return; }
                 }
                 SurfaceNode destination;
                 if (repair != null) destination = repair.rejoin();
@@ -387,14 +597,23 @@ public final class NavigationPlanner implements AutoCloseable {
                 }
                 if (destination == null) {
                     // A moving/airborne target, missing neighbor chunk or inconclusive support is not unreachable.
+                    releaseScout();
                     initial = PlanningResult.pending(PlanningResult.Reason.BUILD);
                     destinationCursor = null; nextLocateTick = budget.serverTick() + 10; return;
                 }
-                boolean preferCoarse = destination.feet().y - startNode.feet().y > 3.0;
+                double rise = destination.feet().y - startNode.feet().y;
+                boolean pursuing = mode == TargetMode.PURSUIT && repair == null;
+                var approach = PursuitSearchOrder.mode(startNode.feet(), destination.feet());
+                boolean preferCoarse = pursuing ? approach.coarseFirst() : rise > 3;
                 search = new Search(startNode, destination.feet(), targetId, profile, cache, new NeighborSource() {
                     @Override public NeighborScan open(SurfaceNode node) {
-                        return adapt(preferCoarse ? validator.beginCoarseNeighbours(mob, node, profile, node.version())
-                                : validator.beginNeighbours(mob, node, profile, node.version()));
+                        Vec3 next = search.suggestion(node);
+                        if (next != null && context.contains(next)) return connection(node, next, false);
+                        // A diagonal step or an interaction can be too long
+                        // for a short probe. The same local fallback applies.
+                        if (search.guide != null && search.guide.contains(node.feet())) return openDetailed(node);
+                        return preferCoarse ? adapt(validator.beginCoarseNeighbours(mob, node, profile, node.version()))
+                                : openDetailed(node);
                     }
                     @Override public NeighborScan openDetailed(SurfaceNode node) {
                         return adapt(validator.beginNeighbours(mob, node, profile, node.version()));
@@ -418,24 +637,33 @@ public final class NavigationPlanner implements AutoCloseable {
                         searchRecords++; return true;
                     }
                     @Override public void release(int count) { searchRecords -= count; }
-                }, edge -> allowed(mob.getUUID(), edge), node -> {
-                    TraversalValidator.ConnectionCursor cursor = validator.beginConnection(mob, node, search.target(), profile);
-                    return new NeighborScan() {
-                        @Override public TraversalValidator.NeighborBatch advance(int units, long deadline) {
-                            return validator.advanceConnection(cursor, units, deadline);
-                        }
-                        @Override public void close() { cursor.close(); }
-                        @Override public boolean transfersMemory() { return true; }
-                        @Override public boolean transferEdge(TraversalEdge edge, NavigationGraphCache.TransientLease destination) {
-                            return cursor.transferEdge(edge, destination);
-                        }
-                    };
-                });
+                }, edge -> allowed(mob.getUUID(), edge), node -> connection(node, search.target(), true));
                 search.generation = ++nextSearchGeneration;
+                boolean coordinated = pursuing && approach != PursuitSearchOrder.Mode.LOCAL;
+                if (!coordinated) releaseScout();
+                if (pursuing) {
+                    var guide = routeHints.find(startNode.feet(), destination.feet(), context.level().getGameTime());
+                    if (coordinated || guide != null && guide.segmented())
+                        search.trackApproach(guide, this::hasWaitingGroup);
+                    if (guide == null && approach == PursuitSearchOrder.Mode.MULTI_LEVEL)
+                        survey = new StairSurvey(startNode.feet(), destination.feet());
+                }
                 if (repair != null) {
                     repairEdges = repair.size(); search.withSuffix(repair, tuning.sliceExpansions() * 4);
-                } else if (NavigationGraphCache.TileKey.at(destination.feet()).equals(NavigationGraphCache.TileKey.at(target))
+                } else if (mode == TargetMode.EXACT
+                        && NavigationGraphCache.TileKey.at(destination.feet()).equals(NavigationGraphCache.TileKey.at(target))
                         && Math.abs(destination.feet().y - target.y) <= .25) search.retarget(target);
+            }
+            if (survey != null) {
+                while (!survey.done() && budget.geometryRemaining() > 0) {
+                    long started = System.nanoTime();
+                    validator.advanceSurvey(survey);
+                    budget.accountGeometry(1);
+                    budget.recordUnit(NavigationScheduler.UnitKind.GEOMETRY, started);
+                }
+                if (!survey.done()) return;
+                search.pursuitOrder.suggestEntrance(survey.entrance());
+                survey = null;
             }
             search.advance(budget);
             if (search.needsFullPlan()) { fallbackRepair(); return; }
@@ -446,7 +674,16 @@ public final class NavigationPlanner implements AutoCloseable {
                 restart(); initial = PlanningResult.pending(PlanningResult.Reason.RESOURCE_LIMITED); return;
             }
             if (search.finished()) {
+                releaseScout();
                 finishedTick = context.level().getGameTime();
+                if (search.result().status() == PlanningResult.Status.READY) {
+                    if (search.trail != null) routeHints.remember(startNode.feet(), search.trail, search.target(), finishedTick);
+                    // The plan's own versions now decide invalidation. Drop
+                    // explored tiles and keep coordinate hints only in the ring.
+                    clearReadTiles();
+                }
+                search.trail = null;
+                search.guide = null;
                 if (repair != null && search.result().status() == PlanningResult.Status.READY) {
                     repairSucceeded++; reusedSuffixEdges += repairEdges; repair = null;
                 }
@@ -462,10 +699,17 @@ public final class NavigationPlanner implements AutoCloseable {
             if (destinationCursor != null) destinationCursor.close();
             startCursor = null; destinationCursor = null;
         }
+        private void clearReadTiles() {
+            dependencyMemory.release(readTiles.size());
+            readTiles.clear();
+            conservativeDependencies = false;
+        }
         void restart() {
-            closeCursors(); dependencyMemory.release(readTiles.size()); readTiles.clear(); conservativeDependencies = false;
+            releaseScout();
+            closeCursors(); clearReadTiles();
             if (search != null) search.close();
             if (repair != null) { repair.close(); repair = null; }
+            survey = null;
             search = null; initial = PlanningResult.pending(PlanningResult.Reason.BUILD); nextLocateTick = 0;
             startCursor = null; destinationCursor = null; startNode = null;
         }
@@ -487,10 +731,11 @@ public final class NavigationPlanner implements AutoCloseable {
         boolean done;
         long retryTick;
         long completedRevision=Long.MIN_VALUE;
-        ValidationJob(Mob mob, TraversalEdge edge, MovementProfile profile) {
+        ValidationJob(Mob mob, TraversalEdge edge, MovementProfile profile, double departureTolerance) {
             this.mob = mob; this.edge = edge; this.profile = profile;
-            arrival = false; arrivalTolerance = 0;
-            cursor = validator.beginValidation(mob, edge, profile);
+            arrival = false; arrivalTolerance = departureTolerance;
+            cursor = departureTolerance > 0 ? validator.beginPassage(mob, edge, profile, departureTolerance)
+                    : validator.beginValidation(mob, edge, profile);
         }
         ValidationJob(Mob mob, SurfaceNode node, MovementProfile profile, double tolerance) {
             this.mob = mob; this.profile = profile; arrival = true; arrivalTolerance = tolerance;
@@ -642,7 +887,8 @@ public final class NavigationPlanner implements AutoCloseable {
 
     /** World-independent search core: tests can provide delayed or unloaded adjacency explicitly. */
     public static final class Search implements NavigationScheduler.Work, AutoCloseable {
-        private record QueueEntry(SurfaceNode node, double distance, double score, long order) { }
+        private static final double HEIGHT_WEIGHT = 8;
+        private record QueueEntry(SurfaceNode node, double distance, int band, double score, long order) { }
         private static final class Record {
             double distance = Double.POSITIVE_INFINITY;
             List<TraversalEdge> predecessor;
@@ -650,6 +896,10 @@ public final class NavigationPlanner implements AutoCloseable {
             boolean detailQueued, detailComplete;
             long detailRetryTick;
             TraversalValidator.ScanStatus detailStatus = TraversalValidator.ScanStatus.PENDING;
+
+            TraversalEdge lastEdge() {
+                return predecessor == null ? null : predecessor.get(predecessor.size() - 1);
+            }
         }
         private static final class Pending {
             final SurfaceNode node;
@@ -673,6 +923,11 @@ public final class NavigationPlanner implements AutoCloseable {
         private Vec3 latestTarget;
         private final Vec3 heuristicAnchor;
         private final boolean preferAscent;
+        private PursuitSearchOrder pursuitOrder;
+        private boolean scout;
+        private BooleanSupplier waitingGroup;
+        private RouteHints.Guide guide;
+        private RouteHints.Trail trail;
         private final UUID targetId;
         private final MovementProfile profile;
         private final NavigationGraphCache cache;
@@ -682,6 +937,7 @@ public final class NavigationPlanner implements AutoCloseable {
         private final Predicate<TraversalEdge> allowed;
         private final NavigationGraphCache.TransientLease memory;
         private final NavigationGraphCache.TransientLease routeMemory;
+        private RouteEdgePool.References sharedEdges;
         private RoutePlan.Retention routeRetention;
         private boolean routePublished, searchStateReleased, routeListReserved;
         private int routeTransferIndex;
@@ -690,7 +946,8 @@ public final class NavigationPlanner implements AutoCloseable {
         private final Map<SurfaceNode, Record> records = new HashMap<>();
         private final Map<NavigationGraphCache.TileKey, List<SurfaceNode>> recordsByTile = new HashMap<>();
         private final TreeSet<QueueEntry> frontier = new TreeSet<>(Comparator
-                .comparingDouble(QueueEntry::score).thenComparingLong(QueueEntry::order));
+                .comparingInt(QueueEntry::band).thenComparingDouble(QueueEntry::score)
+                .thenComparingLong(QueueEntry::order));
         private final Map<SurfaceNode, QueueEntry> queued = new HashMap<>();
         private final ArrayDeque<Pending> pending = new ArrayDeque<>();
         private final Map<SurfaceNode, Pending> pendingByNode = new HashMap<>();
@@ -745,6 +1002,31 @@ public final class NavigationPlanner implements AutoCloseable {
             this.goalSource = goalSource;
         }
         public PlanningResult result() { return result; }
+        void trackApproach(RouteHints.Guide guide, BooleanSupplier waitingGroup) {
+            this.guide = guide;
+            // Publish only independent discoveries. A follower's local detour
+            // must not become the next follower's preferred route.
+            scout = guide == null;
+            if (scout && PursuitSearchOrder.mode(start.feet(), heuristicAnchor).longRange()) {
+                pursuitOrder = new PursuitSearchOrder(start.feet(), heuristicAnchor);
+                this.waitingGroup = waitingGroup;
+            }
+        }
+
+        private boolean shouldHandoff(TraversalEdge incoming) {
+            if (pursuitOrder == null) return false;
+            double gain = pursuitOrder.landingGain(incoming);
+            if (gain < NavigationTuning.TILE_SIZE) return false;
+            // When there is room to keep searching, require twice as much
+            // confirmed height progress before starting the followers.
+            return memory.underPressure() || gain >= 2 * NavigationTuning.TILE_SIZE && waitingGroup.getAsBoolean();
+        }
+
+        private Vec3 suggestion(SurfaceNode node) {
+            if (guide != null) return guide.next(node.feet());
+            if (pursuitOrder == null) return null;
+            return pursuitOrder.continuation(records.get(node).lastEdge());
+        }
         Search withSuffix(RouteSuffix suffix, int workLimit) {
             if (initialized || suffix.status() != RouteSuffix.Status.READY || !target.equals(suffix.rejoin().feet()))
                 throw new IllegalArgumentException("Repair suffix must begin at this search's exact destination");
@@ -807,7 +1089,7 @@ public final class NavigationPlanner implements AutoCloseable {
                 if (!acquireRecord()) { result = PlanningResult.pending(PlanningResult.Reason.RESOURCE_LIMITED); return; }
                 ownedRecords++;
                 Record record = new Record(); record.distance = 0; putRecord(start, record);
-                enqueue(start, 0); initialized = true;
+                enqueue(start, record); initialized = true;
             }
             // With a one-expansion slice, continuously refreshed tail work must still leave
             // the main frontier a turn. Larger slices spend at most eight tail checks.
@@ -851,18 +1133,23 @@ public final class NavigationPlanner implements AutoCloseable {
                     }
                     if (expansion.retryTick > budget.serverTick()) { pending.addLast(expansion); continue; }
                     int reservation = expansion.scan.transfersMemory() ? 0 : expansion.scan.maxUnleasedEdgeEntries();
-                    int units = reservation == 0 ? budget.geometryRemaining()
-                            : Math.min(budget.geometryRemaining(), memory.available() / reservation);
+                    int remaining = budget.geometryRemaining();
+                    int units = reservation == 0 ? remaining : Math.min(remaining, memory.available() / reservation);
                     if (units == 0) {
-                        pending.addFirst(expansion); result = PlanningResult.pending(PlanningResult.Reason.RESOURCE_LIMITED); return;
+                        // The deadline can expire between selecting this scan
+                        // and starting it. That must not abandon a repair.
+                        pending.addFirst(expansion);
+                        result = PlanningResult.pending(remaining == 0
+                                ? PlanningResult.Reason.BUDGET : PlanningResult.Reason.RESOURCE_LIMITED);
+                        return;
                     }
-                    memory.reserve(units * reservation);
+                    if (reservation != 0) memory.reserve(units * reservation);
                     long unitStarted = System.nanoTime();
                     TraversalValidator.NeighborBatch batch = expansion.scan.advance(units, budget.deadlineNanos());
                     budget.recordUnit(NavigationScheduler.UnitKind.GEOMETRY, unitStarted);
                     if (batch.edges().size() > units) throw new IllegalStateException("Neighbor source exceeded its output budget");
-                    int emittedEntries = batch.edges().stream().mapToInt(NavigationGraphCache::edgeTransientEntries).sum();
                     if (reservation != 0) {
+                        int emittedEntries = batch.edges().stream().mapToInt(NavigationGraphCache::edgeTransientEntries).sum();
                         if (emittedEntries > units * reservation) throw new IllegalStateException("Neighbor source exceeded its retained-output bound");
                         memory.release(units * reservation - emittedEntries);
                     }
@@ -922,7 +1209,9 @@ public final class NavigationPlanner implements AutoCloseable {
                     Record record = records.get(next.node());
                     if (record == null || record.closed || Double.compare(record.distance, next.distance()) != 0) continue;
                     record.closed = true;
-                    if (atTarget(next.node())) {
+                    // A cold pursuit can hand over an already proved landing.
+                    // Exact requests and suffix repairs still need their entire route.
+                    if (atTarget(next.node()) || shouldHandoff(record.lastEdge())) {
                         goalFrozen = true;
                         reconstructionCursor = next.node(); reconstructionEnd = next.node();
                         result = PlanningResult.pending(PlanningResult.Reason.BUILD);
@@ -1107,7 +1396,7 @@ public final class NavigationPlanner implements AutoCloseable {
             record.predecessor = edges;
         }
         private void reopenForMemory(QueueEntry next, Record record) {
-            record.closed = false; enqueue(next.node(), record.distance);
+            record.closed = false; enqueue(next.node(), record);
             result = PlanningResult.pending(PlanningResult.Reason.RESOURCE_LIMITED);
         }
         private boolean relax(TraversalEdge edge) {
@@ -1127,7 +1416,7 @@ public final class NavigationPlanner implements AutoCloseable {
             if (distance + 1.0E-9 >= destination.distance) return true;
             destination.distance = distance; predecessor(destination, List.of(edge)); destination.closed = false;
             if (atTarget(edge.to())) goalFrozen = true;
-            enqueue(edge.to(), distance); return true;
+            enqueue(edge.to(), destination); return true;
         }
         private void relaxPortal(NavigationGraphCache.PortalPath path) {
             if (path.edges().stream().anyMatch(edge -> !allowed.test(edge) || cache.isFailed(edge, profile))) return;
@@ -1147,26 +1436,49 @@ public final class NavigationPlanner implements AutoCloseable {
             if (distance + 1.0E-9 >= destination.distance) return;
             destination.distance = distance; predecessor(destination, path.edges()); destination.closed = false;
             if (atTarget(path.to())) goalFrozen = true;
-            enqueue(path.to(), distance);
+            enqueue(path.to(), destination);
         }
-        private void enqueue(SurfaceNode node, double distance) {
+        private void enqueue(SurfaceNode node, Record record) {
             QueueEntry previous = queued.remove(node);
             if (previous != null) frontier.remove(previous);
+            int band = pursuitOrder == null ? 0 : pursuitOrder.enqueueBand(node.feet());
+            double score = pursuitOrder == null ? priority(node, record)
+                    : pursuitOrder.score(node.feet(), record.distance, band);
+            QueueEntry entry = new QueueEntry(node, record.distance, band, score, order++);
+            frontier.add(entry); queued.put(node, entry);
+        }
+
+        private double priority(SurfaceNode node, Record record) {
             // A distant upper floor usually requires first walking away from its
             // horizontal projection. Once an ascent is discovered, prefer continuing
             // towards that floor over exhaustively filling the lower open floor.
             // This orders proven connections; it neither removes detours (including
             // initial descents) nor promises a shortest route. Keep the anchor and
             // mode fixed so compatible retargeting never needs to rebuild the queue.
-            Vec3 offset = node.feet().subtract(heuristicAnchor);
-            double heuristic = preferAscent
-                    ? Math.hypot(offset.x, offset.z) + 8.0 * Math.abs(offset.y)
-                    : offset.length();
-            QueueEntry entry = new QueueEntry(node, distance, distance + heuristic, order++);
-            frontier.add(entry); queued.put(node, entry);
+            Vec3 feet = node.feet();
+            double distance = record.distance;
+            if (!preferAscent && guide == null) return distance + feet.distanceTo(heuristicAnchor);
+            double vertical = HEIGHT_WEIGHT * Math.abs(feet.y - heuristicAnchor.y);
+            if (guide != null) {
+                // A suggested route orders only the connections this mob has proved.
+                if (atTarget(node) || guide.prefers(feet, record.lastEdge())) return 0;
+                double estimate = guide.estimate(feet, heuristicAnchor) + vertical;
+                // The last few steps connect to this mob's own destination.
+                return feet.distanceToSqr(heuristicAnchor) <= 14 * 14 ? estimate : distance + estimate;
+            }
+            double travel = distance + PursuitSearchOrder.horizontal(feet, heuristicAnchor);
+            if (scout && PursuitSearchOrder.probeAscent(start.feet(), heuristicAnchor, feet, distance, record.lastEdge())) {
+                // Trade horizontal travel for an earlier look at a possible ascent.
+                // Record.distance still carries the full cost for every relaxation.
+                travel /= HEIGHT_WEIGHT;
+            }
+            return travel + vertical;
         }
         private boolean atTarget(SurfaceNode node) {
-            return node.feet().distanceToSqr(target) <= NavigationTuning.EPSILON * NavigationTuning.EPSILON;
+            // A guided pursuit may stop at the proved end of this leg. Keep
+            // the real player snapshot for intent changes and the next leg.
+            return node.feet().distanceToSqr(target) <= NavigationTuning.EPSILON * NavigationTuning.EPSILON
+                    || guide != null && !node.feet().equals(start.feet()) && guide.handoff(node.feet());
         }
         private void advanceCompletion(NavigationScheduler.Budget budget) {
             long unitStarted = System.nanoTime();
@@ -1187,7 +1499,7 @@ public final class NavigationPlanner implements AutoCloseable {
                 }
             }
             if (prefixEdgeCount < 0) prefixEdgeCount = reversed.size();
-            if (suffix != null) {
+            if (suffix != null && refinedEdges == null) {
                 while (suffixAppended < suffix.size()) {
                     if (!budget.takeExpansion()) return;
                     TraversalEdge edge = suffix.edge(suffixAppended);
@@ -1198,7 +1510,7 @@ public final class NavigationPlanner implements AutoCloseable {
                 }
                 reconstructionEnd = reversed.isEmpty() ? start : reversed.peekLast().to();
             }
-            if (refinedEdges == null) { refinedEdges = List.copyOf(reversed); routePortals.add(start); }
+            if (refinedEdges == null) { refinedEdges = new ArrayList<>(reversed); routePortals.add(start); }
             // Transfer the already-accounted edge payload before freeing search records. This
             // avoids requiring a second copy's capacity and leaves room for immutable route
             // indices even when a search has almost filled the shared transient allowance.
@@ -1210,7 +1522,19 @@ public final class NavigationPlanner implements AutoCloseable {
                     if (unique) memory.transferTo(routeMemory, NavigationGraphCache.edgeTransientEntries(edge));
                 } else suffix.transferPayload(edge, routeMemory, unique);
             }
-            if (!searchStateReleased) releaseSearchState();
+            if (!searchStateReleased) {
+                releaseSearchState();
+                // Even a single remaining flight may open onto a long hall.
+                // Segment by the proved route length, independent of the search order.
+                if (scout) trail = new RouteHints.Trail(refinedEdges.size(), !atTarget(reconstructionEnd));
+                // Only long, acyclic approaches share payload. A repair still owns
+                // its original suffix for a final proof just before publication.
+                if ((trail != null || guide != null) && PursuitPolicy.longApproach(refinedEdges.size())
+                        && transferredRouteEdges.size() == refinedEdges.size())
+                    sharedEdges = cache.sharedRouteEdges();
+                transferredRouteEdges.clear();
+                reversed.clear();
+            }
             if (!routeListReserved) {
                 if (!routeMemory.reserve(refinedEdges.size() - suffixAppended + 2)) {
                     result = PlanningResult.pending(PlanningResult.Reason.RESOURCE_LIMITED); return;
@@ -1226,6 +1550,11 @@ public final class NavigationPlanner implements AutoCloseable {
                     if (portal && !routeMemory.reserve(1)) {
                         result = PlanningResult.pending(PlanningResult.Reason.RESOURCE_LIMITED); return;
                     }
+                    if (sharedEdges != null) {
+                        edge = sharedEdges.intern(edge, routeMemory);
+                        refinedEdges.set(refinementIndex, edge);
+                    }
+                    if (trail != null) trail.append(edge);
                     if (portal) routePortals.add(edge.to());
                     refiningEdge = edge; refinementDependencies = edge.dependencies().entrySet().iterator();
                 }
@@ -1272,7 +1601,7 @@ public final class NavigationPlanner implements AutoCloseable {
             }
             RoutePlan route = new RoutePlan(UUID.randomUUID(), targetId, publicationTarget == null ? target : publicationTarget,
                     profile, refinedEdges, routePortals,
-                    routeDependencies, new RoutePlan.Reservation(routeMemory));
+                    routeDependencies, new RoutePlan.Reservation(routeMemory, sharedEdges));
             routeRetention = route.retain(); routePublished = true;
             result = PlanningResult.ready(route);
             clearCompletionState();
@@ -1306,7 +1635,10 @@ public final class NavigationPlanner implements AutoCloseable {
         }
         private void releaseRecords() {
             releaseSearchState(); clearCompletionState();
-            if (!routePublished) routeMemory.close();
+            if (!routePublished) {
+                if (sharedEdges != null) sharedEdges.close();
+                routeMemory.close();
+            }
         }
         @Override public void close() {
             if (closed) return;

@@ -20,6 +20,10 @@ public final class NavigationPlannerCompatTest {
     private static final MovementProfile PROFILE = new MovementProfile(.6, 1.8, 1, false, true, true, "test");
     public static void main(String[] args) {
         longRouteHasNoRadiusOrLengthCutoff();
+        distantFloorPursuitUsesOnlyProvedLegs();
+        pressureOnlySplitsProvedPursuitLandings();
+        aLateWaveCanStartAtTheSecondLanding();
+        guideCannotInventAClosedLanding();
         unknownFrontierResumesAfterChunkLoads();
         resourcePressureIsNotUnreachable();
         dropIsDirectedAndDoesNotMergeRegions();
@@ -32,6 +36,7 @@ public final class NavigationPlannerCompatTest {
         waitingJobsAndEmptyRoomsCannotSpinOrSpendTheSameTickTwice();
         cancellationDuringASlicePreservesReplacementAndNewRoomWork();
         schedulerAndUnitTimingUseTheSameClock();
+        expiredScanSliceIsNotResourceExhaustion();
         portalPathsRetainFineEvidenceAndInvalidateLocally();
         fractionalFloorsAndNegativeTilesDoNotAlias();
         targetMotionKeepsOpenFrontier();
@@ -49,6 +54,8 @@ public final class NavigationPlannerCompatTest {
         targetReturningToClosedNodesOnlyRefreshesItsTail();
         continuouslyMovingTargetCannotStarveLongReconstruction();
         readyRoutesKeepSharedCapacityUntilEveryOwnerReleases();
+        commonAscentStorageRetainsIndependentEvidenceAndOwners();
+        interruptedAscentReleasesSharedEntriesAndHonoursReset();
         evictedCompletionEvidenceRequestsFreshPlanning();
         repairReusesLongSuffixAcrossBudgets();
         suffixSelectionSkipsEveryInvalidPredecessor();
@@ -59,12 +66,13 @@ public final class NavigationPlannerCompatTest {
         repeatedRepairsHaveNoReservationAncestry();
         verifiedSuffixCannotOutliveEvictedVersionMetadata();
         ascentPreferenceRetainsARequiredDescentPastAHigherDeadEnd();
+        joinAboveAStairWithoutBacktracking();
         ascentPreferenceExploresLessOfAWideLowerFloor();
         provenCoarseRouteDoesNotOpenDetailedGeometry();
         deferredDetailsCompleteMissingConnectionsBeforeDeclaringUnreachable();
         blockedDetailedBranchDoesNotStarveAnotherExit();
         reopenedCoarseNodePropagatesItsImprovedDistance();
-        System.out.println("NavigationPlannerCompatTest: 45 checks passed");
+        System.out.println("NavigationPlannerCompatTest: 53 checks passed");
     }
     private static void provenCoarseRouteDoesNotOpenDetailedGeometry() {
         for (int work : new int[]{1, 64}) {
@@ -229,7 +237,49 @@ public final class NavigationPlannerCompatTest {
         TraversalEdge edge = edge(cache, from, to, TraversalEdge.Action.WALK);
         return new TraversalEdge(from, to, edge.action(), edge.controlPoints(), cost, edge.dependencies());
     }
+    private static void joinAboveAStairWithoutBacktracking() {
+        for (boolean open : new boolean[]{true, false}) {
+            var cache = new NavigationGraphCache(NavigationTuning.DEFAULT);
+            var graph = new HashMap<SurfaceNode, List<TraversalEdge>>();
+            SurfaceNode start = node(cache, 0, 1), bottom = node(cache, 0, 0, -1);
+            SurfaceNode landing = node(cache, 1, 1, -1), forward = node(cache, 1, 1);
+            connect(graph, edge(cache, start, bottom, TraversalEdge.Action.STEP));
+            if (open) {
+                connect(graph, edge(cache, start, forward, TraversalEdge.Action.WALK));
+                connect(graph, edge(cache, forward, landing, TraversalEdge.Action.WALK));
+            }
+            var trail = new RouteHints.Trail();
+            trail.append(bottom.feet(), landing.feet());
+            connect(graph, edge(cache, bottom, landing, TraversalEdge.Action.STEP));
+            SurfaceNode goal = landing;
+            for (int y = 2; y <= 6; y++) {
+                SurfaceNode next = node(cache, y, y, -1);
+                trail.append(goal.feet(), next.feet());
+                connect(graph, edge(cache, goal, next, TraversalEdge.Action.STEP));
+                goal = next;
+            }
+            var guided = search(cache, start, goal, graph, 32);
+            var hints = new RouteHints();
+            hints.remember(bottom.feet(), trail, goal.feet(), 0);
+            guided.trackApproach(hints.find(bottom.feet(), goal.feet(), 0), () -> false);
+            try {
+                run(guided, 1, 1000);
+                require(guided.result().status() == PlanningResult.Status.READY
+                                && guided.result().plan().edges().get(0).to().equals(open ? forward : bottom),
+                        "a lower merge point may be the only exit but cannot outrank a clear landing");
+            } finally {
+                guided.close();
+            }
+            require(cache.stats().transientEntries() == 0, "a guided ascent releases all records and shared edges");
+        }
+    }
+
     private static void ascentPreferenceRetainsARequiredDescentPastAHigherDeadEnd() {
+        checkHighDeadEnd(false);
+        checkHighDeadEnd(true);
+    }
+
+    private static void checkHighDeadEnd(boolean pursuing) {
         for (int work : new int[]{1, 16, 64}) {
             NavigationGraphCache cache = new NavigationGraphCache();
             Map<SurfaceNode, List<TraversalEdge>> graph = new HashMap<>();
@@ -270,6 +320,7 @@ public final class NavigationPlannerCompatTest {
                         if (from.feet().x > 0) highDeadEndExplored.set(true);
                         return graphScan(graph.getOrDefault(from, List.of()));
                     }, NavigationPlanner.RecordPool.bounded(256));
+            if (pursuing) search.trackApproach(null, () -> false);
             try {
                 for (int tick = 1; tick <= 10000 && !search.finished(); tick++) {
                     var slice = budget(work, tick);
@@ -303,7 +354,26 @@ public final class NavigationPlannerCompatTest {
             }
         }
     }
+    private record WideFloorResult(int opened, int steps) { }
+
     private static void ascentPreferenceExploresLessOfAWideLowerFloor() {
+        for (int offset : new int[]{0, 4, 12, 18}) {
+            WideFloorResult reference = wideFloor(offset, 0, false);
+            WideFloorResult scout = wideFloor(offset, 0, true);
+            require(scout.opened() * 2 < reference.opened(),
+                    "a first pursuit must find the straight or offset ascent without flooding the wide floor");
+            require(scout.steps() == reference.steps(),
+                    "joining a landing diagonally must not add a right-angle detour");
+        }
+        // Neither endpoint is aligned with the stair. Retain all other exits.
+        WideFloorResult reference = wideFloor(-8, -8, false);
+        WideFloorResult scout = wideFloor(-8, -8, true);
+        require(scout.steps() == reference.steps() && scout.opened() <= reference.opened() * 1.1,
+                "a missed probe must return to the same route with bounded extra work");
+    }
+
+    /** Each run builds fresh version evidence. No previous portal or adjacency may bias the comparison. */
+    private static WideFloorResult wideFloor(int spawnX, int goalX, boolean pursuing) {
         NavigationGraphCache cache = new NavigationGraphCache();
         Map<SurfaceNode, List<TraversalEdge>> graph = new HashMap<>();
         Map<Vec3, SurfaceNode> lower = new HashMap<>();
@@ -332,7 +402,13 @@ public final class NavigationPlannerCompatTest {
             connect(graph, edge(cache, previous, next, TraversalEdge.Action.WALK));
             previous = next;
         }
-        SurfaceNode start = lower.get(Vec3.ZERO), destination = previous;
+        for (int x = 0; x != goalX;) {
+            x += Integer.signum(goalX);
+            SurfaceNode next = node(cache, x, 12, 0);
+            connect(graph, edge(cache, previous, next, TraversalEdge.Action.WALK));
+            previous = next;
+        }
+        SurfaceNode start = lower.get(new Vec3(spawnX, 0, 0)), destination = previous;
         int unweightedExpansions = unweightedExpansions(graph, start, destination);
         AtomicInteger opened = new AtomicInteger();
         NavigationPlanner.Search search = new NavigationPlanner.Search(start, destination.feet(), UUID.randomUUID(),
@@ -340,6 +416,7 @@ public final class NavigationPlannerCompatTest {
                     opened.incrementAndGet();
                     return graphScan(graph.getOrDefault(from, List.of()));
                 }, NavigationPlanner.RecordPool.bounded(NavigationTuning.DEFAULT.searchRecords()));
+        if (pursuing) search.trackApproach(null, () -> false);
         try {
             run(search, 64, 20000);
             require(search.result().status() == PlanningResult.Status.READY,
@@ -349,6 +426,7 @@ public final class NavigationPlannerCompatTest {
             require(opened.get() < unweightedExpansions,
                     "prioritizing discovered ascent must scan fewer nodes than Euclidean A* on the same graph; guided="
                             + opened.get() + ", unweighted=" + unweightedExpansions);
+            return new WideFloorResult(opened.get(), search.result().plan().edges().size());
         } finally {
             search.close();
             require(cache.stats().transientEntries() == 0, "the accelerated wide-floor search releases its retained route");
@@ -586,11 +664,14 @@ public final class NavigationPlannerCompatTest {
         List<AtomicInteger> calls = new ArrayList<>();
         for (int job = 0; job < 3; job++) {
             AtomicInteger count = new AtomicInteger(); calls.add(count);
+            boolean noRoom = job == 1;
             scheduler.submit(liveRoom, UUID.randomUUID(), new NavigationScheduler.Work() {
                 @Override public void advance(NavigationScheduler.Budget budget) {
+                    if (noRoom) budget.takeExpansion();
                     require(count.incrementAndGet() <= budget.serverTick(),
                             "a waiting job must never be retried in a zero-time busy loop or in the borrowing phase");
                 }
+                @Override public boolean waitUntilNextTick() { return noRoom; }
                 @Override public boolean finished() { return false; }
             });
         }
@@ -643,6 +724,32 @@ public final class NavigationPlannerCompatTest {
                         && scheduler.timing().maxSliceNanos() == 10 && scheduler.timing().maxGeometryUnitNanos() == 10
                         && scheduler.timing().geometryOverruns() == 1 && scheduler.timing().exceededSlices() == 1,
                 "an indivisible unit crossing the deadline must be measured once in the same clock domain");
+    }
+    private static void expiredScanSliceIsNotResourceExhaustion() {
+        var clock = new SchedulerClock();
+        var scheduler = new NavigationScheduler(schedulerTuning(9, 9), clock);
+        var cache = new NavigationGraphCache();
+        var start = node(cache, 0, 0);
+        var end = node(cache, 1, 0);
+        var exit = edge(cache, start, end, TraversalEdge.Action.WALK);
+        var search = new NavigationPlanner.Search(start, end.feet(), UUID.randomUUID(), PROFILE, cache,
+                from -> new NavigationPlanner.NeighborScan() {
+                    @Override public int maxUnleasedEdgeEntries() {
+                        clock.nanos = 10; // first deadline falls just before the actual scan
+                        return 64;
+                    }
+                    @Override public TraversalValidator.NeighborBatch advance(int units, long deadline) {
+                        return new TraversalValidator.NeighborBatch(List.of(exit), TraversalValidator.ScanStatus.COMPLETE, 1);
+                    }
+                }, NavigationPlanner.RecordPool.bounded(8));
+        scheduler.submit(UUID.randomUUID(), UUID.randomUUID(), search);
+        scheduler.advance(1);
+        require(search.result().reason() == PlanningResult.Reason.BUDGET && scheduler.metrics().geometry() == 0,
+                "a deadline at scan admission cannot be reported as an exhausted memory pool");
+        scheduler.advance(2);
+        require(search.result().status() == PlanningResult.Status.READY, "the deferred scan resumes on the next tick");
+        search.close();
+        require(cache.stats().transientEntries() == 0, "the expired slice retained no extra capacity");
     }
     private static NavigationTuning schedulerTuning(long roomNanos, long serverNanos) {
         NavigationTuning defaults = NavigationTuning.DEFAULT;
@@ -821,13 +928,24 @@ public final class NavigationPlannerCompatTest {
         NavigationTuning tuning = new NavigationTuning(1_000_000L, 4_000_000L, 10, 10, 20, 20, 2, 2, 2, 16, 32, 16, 4);
         NavigationGraphCache cache = new NavigationGraphCache(tuning);
         BlockPos first = new BlockPos(0, 0, 0), second = new BlockPos(1, 0, 0), third = new BlockPos(2, 0, 0);
-        cache.putGeometryCell(PROFILE, 1, first, "first"); cache.putGeometryCell(PROFILE, 1, second, "second");
-        cache.putGeometryCell(PROFILE, 1, third, "third");
+        BlockPos.MutableBlockPos cursor = second.mutable();
+        NavigationGraphCache.CellReader reader = cache.new CellReader(PROFILE, 1, cursor);
+        cache.putGeometryCell(PROFILE, 1, first, "first");
+        cache.putGeometryCell(PROFILE, 1, cursor, "second");
+        cursor.set(third);
+        cache.putGeometryCell(PROFILE, 1, cursor, "third");
+        require("third".equals(reader.read(NavigationGraphCache.TileKey.at(cursor))),
+                "a moving probe reads the cell at its current coordinates");
+        cursor.set(second);
+        require("second".equals(reader.read(NavigationGraphCache.TileKey.at(cursor))),
+                "moving the probe cannot move any stored cell");
         require(cache.stats().geometryCells() == 2 && cache.geometryCell(PROFILE, 1, first) == null,
                 "shape cells obey the room-wide LRU capacity");
         require(cache.geometryCell(PROFILE, 2, second) == null, "projected collision feet must participate in the key");
         cache.updateTime(40);
-        require(cache.geometryCell(PROFILE, 1, second) == null, "expired shape evidence is reread even without a block event");
+        require(reader.read(NavigationGraphCache.TileKey.at(cursor)) == null
+                        && cache.geometryCell(PROFILE, 1, second) == null,
+                "a moving probe expires shape evidence even without a block event");
         cache.invalidate(new net.minecraft.world.phys.AABB(third), "change");
         require(cache.stats().geometryCells() == 0, "tile invalidation releases shape cells");
     }
@@ -1032,6 +1150,82 @@ public final class NavigationPlannerCompatTest {
         require(cache.stats().transientEntries() == 0 && shared.used() == 0,
                 "all route owners released returns both room and server usage to zero");
     }
+    private static NavigationPlanner.Search ascent(NavigationGraphCache cache, int changedStep, AtomicInteger scans) {
+        Map<SurfaceNode, List<TraversalEdge>> graph = new HashMap<>();
+        SurfaceNode start = node(cache, 0, 0), previous = start;
+        for (int i = 1; i <= 64; i++) {
+            SurfaceNode next = node(cache, i, i * .5);
+            var action = i == changedStep ? TraversalEdge.Action.PRECISE_MOVE : TraversalEdge.Action.STEP;
+            graph.put(previous, List.of(edge(cache, previous, next, action)));
+            previous = next;
+        }
+        // Real peers have different collision contexts even when their dimensions match.
+        var profile = new MovementProfile(.6, 1.8, 1, false, true, true, "mob-" + scans.get());
+        var search = new NavigationPlanner.Search(start, previous.feet(), UUID.randomUUID(), profile, cache,
+                from -> {
+                    scans.incrementAndGet();
+                    return graphScan(graph.getOrDefault(from, List.of()));
+                }, NavigationPlanner.RecordPool.bounded(128));
+        search.trackApproach(null, () -> false);
+        return search;
+    }
+
+    private static void commonAscentStorageRetainsIndependentEvidenceAndOwners() {
+        var shared = new NavigationGraphCache.TransientCapacity(8192);
+        var cache = new NavigationGraphCache(NavigationTuning.DEFAULT, shared);
+        var scans = new AtomicInteger();
+        var first = ascent(cache, -1, scans);
+        run(first, 16, 300);
+        var original = first.result().plan();
+        int initial = shared.used();
+        var second = ascent(cache, 31, scans);
+        run(second, 1, 2000);
+        var other = second.result().plan();
+        require(original != null && other != null && original != other && scans.get() == 128,
+                "both mobs must independently scan all steps before sharing values, scans=" + scans);
+        require(original.edges().get(0) == other.edges().get(0)
+                        && original.edges().get(30) != other.edges().get(30)
+                        && other.edges().get(30).action() == TraversalEdge.Action.PRECISE_MOVE,
+                "identical evidence shares storage while a different action stays independent");
+        int both = shared.used();
+        require(both > initial && both < initial * 1.5 && cache.stats().transientEntries() == both,
+                "per-plan storage and proofs remain charged but common payload is held once");
+        var cursor = original.retain();
+        first.close();
+        require(shared.used() == both, "a cursor may outlive the planner");
+        cursor.close();
+        require(shared.used() == initial && cache.valid(other.edges().get(0)),
+                "the remaining plan owns every common step and its own divergent step");
+        second.close();
+        require(shared.used() == 0, "the last route releases all entries and references");
+    }
+
+    private static void interruptedAscentReleasesSharedEntriesAndHonoursReset() {
+        var shared = new NavigationGraphCache.TransientCapacity(8192);
+        var cache = new NavigationGraphCache(NavigationTuning.DEFAULT, shared);
+        var scans = new AtomicInteger();
+        var first = ascent(cache, -1, scans);
+        run(first, 16, 300);
+        int initial = shared.used();
+        var pending = ascent(cache, -1, scans);
+        for (int tick = 1; tick < 2000 && !(pending.completionInProgress() && pending.recordCount() == 0); tick++)
+            pending.advance(budget(1, tick));
+        run(pending, 1, 45);
+        require(pending.completionInProgress() && shared.used() > initial,
+                "cancel while only part of the common route is held");
+        pending.close();
+        pending.close();
+        require(shared.used() == initial, "partial reconstruction cancellation releases exactly its own entries");
+        cache.reset();
+        require(shared.used() == 0, "room reset releases the entire old pool");
+        var fresh = ascent(cache, -1, scans);
+        run(fresh, 16, 300);
+        require(fresh.result().plan() != null && shared.used() == initial, "fresh room owns fresh evidence");
+        first.close();
+        require(shared.used() == initial, "late close cannot affect a new room generation");
+        fresh.close();
+        require(shared.used() == 0, "the new pool returns its own complete reservation");
+    }
     private static void evictedCompletionEvidenceRequestsFreshPlanning() {
         NavigationTuning tuning = new NavigationTuning(1_000_000L, 4_000_000L,
                 10, 10, 20, 20, 2, 2, 1, 256, 1024, 16, 4);
@@ -1218,6 +1412,186 @@ public final class NavigationPlannerCompatTest {
         for(int x=1;x<=length;x++) {SurfaceNode to=node(cache,x,0);TraversalEdge edge=edge(cache,from,to,TraversalEdge.Action.WALK);edges.add(edge);versions.putAll(edge.dependencies());from=to;}
         return new RoutePlan(UUID.randomUUID(),UUID.randomUUID(),from.feet(),PROFILE,edges,List.of(start,from),versions);
     }
+    private static void distantFloorPursuitUsesOnlyProvedLegs() {
+        for (int direction : new int[]{1, -1}) {
+            NavigationGraphCache cache = new NavigationGraphCache(NavigationTuning.DEFAULT);
+            var graph = new HashMap<SurfaceNode, List<TraversalEdge>>();
+            var hints = new RouteHints();
+            var trail = new RouteHints.Trail(450);
+            SurfaceNode start = node(cache, 0, 0), from = start;
+            for (int i = 1; i <= 450; i++) {
+                int height = Math.min(100, Math.max(0, i - 175));
+                int x = i <= 175 ? i : i <= 275 ? 175 : 450 - i;
+                int z = height <= 50 ? height : 100 - height;
+                SurfaceNode to = node(cache, x, direction * height, z);
+                connect(graph, edge(cache, from, to, from.feet().y == to.feet().y
+                        ? TraversalEdge.Action.WALK : TraversalEdge.Action.STEP));
+                trail.append(from.feet(), to.feet());
+                from = to;
+            }
+            SurfaceNode goal = from;
+            hints.remember(start.feet(), trail, goal.feet(), 10);
+            // The head of the wave is already several legs ahead. The tail
+            // still needs the start, and ties must lead to the following leg.
+            var late = hints.find(node(cache, 40, 0).feet(), goal.feet(), 4000);
+            require(late != null && late.segmented() && late.contains(node(cache, 44, 0).feet())
+                            && !late.contains(node(cache, 10, 0).feet()),
+                    "a delayed follower can join the middle of a long leg without returning to the spawn");
+            var nextLeg = hints.find(node(cache, 64, 0).feet(), goal.feet(), 4000);
+            require(nextLeg != null && nextLeg.contains(node(cache, 70, 0).feet()),
+                    "a shared endpoint must select the onward leg");
+            SurfaceNode at = start;
+            int walked = 0, legs = 0;
+            while (!at.equals(goal) && legs++ < 16) {
+                var guide = hints.find(at.feet(), goal.feet(), 10L + walked * 10L);
+                require(guide != null, "a later landing can join its own section of a long trail");
+                try (var search = search(cache, at, goal, graph, 160)) {
+                    search.trackApproach(guide, () -> false);
+                    run(search, 1, 4000);
+                    RoutePlan plan = search.result().plan();
+                    require(plan != null && !plan.edges().isEmpty() && plan.targetSnapshot().equals(goal.feet()),
+                            "a bounded approach must preserve the live pursuit goal");
+                    for (TraversalEdge step : plan.edges()) {
+                        require(step.from().equals(at) && graph.get(at).contains(step),
+                                "every leg must re-establish a directed path through the supplied graph");
+                        at = step.to();
+                        walked++;
+                    }
+                    require(plan.intermediate() == !at.equals(goal), "only the final leg terminates at the player");
+                }
+                require(cache.stats().transientEntries() == 0, "each leg releases its complete charge");
+            }
+            require(at.equals(goal) && walked == 450 && legs > 1, "the entire approach must be traversed once");
+            SurfaceNode handoff = node(cache, 128, 0);
+            Vec3 nearby = handoff.feet().add(-.2, 0, 0);
+            Vec3 across = nearby.add(-2, 0, 9);
+            require(hints.find(across, goal.feet(), 5000).contains(node(cache, 135, 0).feet()),
+                    "when the old leg is a few steps from its end, take the next one even from the side");
+            require(hints.find(nearby, goal.feet(), 5000).contains(node(cache, 135, 0).feet()),
+                    "a slightly off-centre arrival should enter the next leg");
+            hints.forget(edge(cache, node(cache, 150, 0), node(cache, 151, 0), TraversalEdge.Action.WALK));
+            require(hints.find(handoff.feet(), goal.feet(), 5001) == null
+                            && hints.find(nearby, goal.feet(), 5001) == null
+                            && hints.find(nearby.add(2, 0, -1), goal.feet(), 5001) == null
+                            && hints.find(across, goal.feet(), 5001) == null
+                            && hints.find(nearby.add(1, 0, 9), goal.feet(), 5001) == null
+                            && hints.find(nearby.add(-11, direction, 0), goal.feet(), 5001) == null
+                            && hints.find(nearby.add(-7, 0, 0), goal.feet(), 5001) != null,
+                    "a missing continuation must not turn its old handoff into a new destination");
+            SurfaceNode a = node(cache, 40, 0), b = node(cache, 41, 0);
+            hints.forget(edge(cache, b, a, TraversalEdge.Action.WALK));
+            require(hints.find(a.feet(), goal.feet(), 100) != null,
+                    "the opposite directed edge is independent");
+            hints.forget(edge(cache, a, b, TraversalEdge.Action.WALK));
+            require(hints.find(a.feet(), goal.feet(), 100) == null
+                            && hints.find(node(cache, 90, 0).feet(), goal.feet(), 100) != null,
+                    "a local obstruction retires only its leg");
+            require(hints.find(node(cache, 2, direction * 100).feet(), goal.feet(), 20000) == null,
+                    "even the last section expires");
+            hints.clear();
+            require(hints.find(node(cache, 90, 0).feet(), goal.feet(), 110) == null, "invalidation removes all sections");
+        }
+    }
+
+    private static void pressureOnlySplitsProvedPursuitLandings() {
+        for (int sign : new int[]{ -1, 1 }) {
+            NavigationGraphCache cache = new NavigationGraphCache(NavigationTuning.DEFAULT);
+            var graph = new HashMap<SurfaceNode, List<TraversalEdge>>();
+            SurfaceNode start = node(cache, 0, 0), from = start, landing = node(cache, 11, sign * 10);
+            for (int x = 1; x <= 21; x++) {
+                int y = x <= 10 ? x : x - 1;
+                SurfaceNode to = node(cache, x, sign * y);
+                connect(graph, edge(cache, from, to, x == 11 ? TraversalEdge.Action.WALK : TraversalEdge.Action.STEP));
+                from = to;
+            }
+            SurfaceNode goal = from;
+            var hints = new RouteHints();
+            try (var peer = cache.transientLease()) {
+                require(peer.reserve(NavigationTuning.DEFAULT.surfaceNodes() * 3 / 4), "reserve another task's share");
+                try (var scout = search(cache, start, goal, graph, 80)) {
+                    scout.trackApproach(null, () -> false);
+                    run(scout, 1, 1000);
+                    RoutePlan plan = scout.result().plan();
+                    require(plan != null && plan.intermediate() && plan.edges().size() == 11
+                                    && plan.edges().get(10).to().equals(landing) && plan.targetSnapshot().equals(goal.feet()),
+                            "a pressured scout should stop on the proved landing, not midway through a flight");
+                    var trail = new RouteHints.Trail(plan.edges().size(), true);
+                    for (TraversalEdge step : plan.edges()) trail.append(step.from().feet(), step.to().feet());
+                    hints.remember(start.feet(), trail, goal.feet(), 0);
+                }
+                var guide = hints.find(start.feet(), goal.feet(), 20);
+                require(guide != null && guide.handoff(landing.feet()) && hints.find(landing.feet(), goal.feet(), 20) == null,
+                        "peers can use the landing once before another search is necessary");
+                try (var exact = search(cache, start, goal, graph, 80)) {
+                    run(exact, 1, 1000);
+                    RoutePlan plan = exact.result().plan();
+                    require(plan != null && !plan.intermediate() && plan.edges().size() == 21,
+                            "the same pressure cannot shorten an exact request");
+                }
+            }
+            try (var unconstrained = search(cache, start, goal, graph, 80)) {
+                unconstrained.trackApproach(null, () -> false);
+                run(unconstrained, 1, 1000);
+                RoutePlan plan = unconstrained.result().plan();
+                require(plan != null && !plan.intermediate() && plan.edges().size() == 21,
+                        "a scout with room to finish should discover the full route");
+            }
+            require(cache.stats().transientEntries() == 0, "all pressure-test reservations are released");
+        }
+    }
+
+    private static void aLateWaveCanStartAtTheSecondLanding() {
+        for (int sign : new int[]{ -1, 1 }) {
+            checkLateWave(sign, false);
+            checkLateWave(sign, true);
+        }
+    }
+
+    private static void checkLateWave(int sign, boolean followers) {
+        // Use a cold cache for each comparison. A previously proved portal
+        // shortcut can skip the second landing and reach the goal directly.
+        NavigationGraphCache cache = new NavigationGraphCache(NavigationTuning.DEFAULT);
+        var graph = new HashMap<SurfaceNode, List<TraversalEdge>>();
+        SurfaceNode start = node(cache, 0, 0), from = start;
+        for (int x = 1; x <= 33; x++) {
+            SurfaceNode to = node(cache, x, sign * (x - x / 11));
+            var action = x % 11 == 0 ? TraversalEdge.Action.WALK : TraversalEdge.Action.STEP;
+            connect(graph, edge(cache, from, to, action));
+            from = to;
+        }
+        SurfaceNode goal = from;
+        var waiting = new AtomicBoolean();
+        try (var scout = search(cache, start, goal, graph, 80)) {
+            scout.trackApproach(null, waiting::get);
+            scout.advance(budget(1, 0));
+            waiting.set(followers);
+            run(scout, 1, 1000);
+            RoutePlan plan = scout.result().plan();
+            require(plan != null && plan.intermediate() == followers
+                            && plan.edges().size() == (followers ? 22 : 33)
+                            && plan.targetSnapshot().equals(goal.feet()),
+                    "only late followers need a handoff after two flights");
+        }
+        require(cache.stats().transientEntries() == 0, "handoff releases the frontier and route");
+    }
+
+    private static void guideCannotInventAClosedLanding() {
+        NavigationGraphCache cache = new NavigationGraphCache(NavigationTuning.DEFAULT);
+        var trail = new RouteHints.Trail(200);
+        for (int x = 0; x < 200; x++) trail.append(new Vec3(x, 0, 0), new Vec3(x + 1, 0, 0));
+        SurfaceNode start = node(cache, 0, 0), goal = node(cache, 0, 100);
+        var hints = new RouteHints();
+        hints.remember(start.feet(), trail, goal.feet(), 0);
+        var guide = hints.find(start.feet(), goal.feet(), 10);
+        try (var blocked = search(cache, start, goal, Map.of(), 32)) {
+            blocked.trackApproach(guide, () -> false);
+            run(blocked, 1, 100);
+            require(blocked.result().status() == PlanningResult.Status.UNREACHABLE,
+                    "coordinates alone cannot bypass a closed exit");
+        }
+        require(cache.stats().transientEntries() == 0, "abandoned handoff must release all memory");
+    }
+
     private static NavigationPlanner.Search search(NavigationGraphCache cache, SurfaceNode start, SurfaceNode end,
             Map<SurfaceNode, List<TraversalEdge>> graph, int capacity) {
         return new NavigationPlanner.Search(start, end.feet(), UUID.randomUUID(), PROFILE, cache,

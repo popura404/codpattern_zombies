@@ -3,6 +3,8 @@ package com.cdp.codpattern.app.zombies.service.navigation;
 /** Paired fixed-target loops, moving-target pursuit and bounded waiting clocks. */
 public final class RouteProgressCompatTest {
     public static void main(String[] args) {
+        confirmedMotionThroughACrowd();
+        supportedHeightAfterAQueueMerge();
         RouteProgress fixed = new RouteProgress(0, 0, 0, 0);
         fixed.target("player:floor", 5, 0, 5);
         for (int lap=0;lap<2;lap++) for (String edge : new String[]{"east","south","west","north"})
@@ -95,6 +97,75 @@ public final class RouteProgressCompatTest {
         retiredSearchNeedsRealProgressBeforeAnotherLease();
         readyRouteRetainsOnlyItsEarnedSearchLease();
         System.out.println("RouteProgressCompatTest: passed");
+    }
+    private static void supportedHeightAfterAQueueMerge() {
+        for (int direction : new int[] { -1, 1 }) {
+            var p = new RouteProgress(0, 0, 0, 0);
+            p.target("runner", 175, direction * 100, 0);
+            p.waiting(10);
+            p.beginRoute(1, direction, 0);
+            p.verifiedArrival(200, "short", .5, 1, direction * 1.25, 0);
+            require(p.lastRoute() == 0, "a jump or single ordinary step cannot establish new floor progress");
+            p.beginRoute(1, direction, 0);
+            p.verifiedArrival(400, "landing", .5, 1, direction * 1.5, 0);
+            require(p.lastRoute() == 400 && p.lastCombat() == 0 && p.waitingUntil() == 0,
+                    "a supported height gain survives a lane change and a replan");
+            p.beginRoute(1, 0, 0);
+            p.verifiedArrival(480, "return", .5, 1, 0, 0);
+            p.target("runner", 100, direction * 100, 0);
+            p.beginRoute(2, direction, 0);
+            p.verifiedArrival(560, "side", .5, 2, direction * 1.5, 0);
+            require(p.lastRoute() == 400, "another lane and a running player cannot credit the same height twice");
+            p.beginRoute(2, -direction, 0);
+            p.verifiedArrival(600, "away", .5, 2, -direction * 3, 0);
+            require(p.lastRoute() == 400, "a new height in the wrong direction earns nothing");
+            p.beginRoute(2, direction * 2.5, 0);
+            p.verifiedArrival(610, "next", .5, 2, direction * 3, 0);
+            require(p.lastRoute() == 610, "a later record towards the same floor counts");
+            for (int i = 0; i < 2; i++) {
+                p.completed(620 + i, "east");
+                p.completed(620 + i, "west");
+            }
+            p.beginRoute(2, direction * 4.5, 0);
+            p.verifiedArrival(630, "loop", .5, 2, direction * 5, 0);
+            require(p.loopDetected() && p.lastRoute() == 610, "an active loop cannot grant progress");
+        }
+        var noTarget = new RouteProgress(0, 0, 0, 0);
+        noTarget.beginRoute(0, 19.5, 0);
+        noTarget.verifiedArrival(100, "other", .5, 0, 20, 0);
+        require(noTarget.lastRoute() == 0, "no target floor has been observed");
+
+        var nativePath = new RouteProgress(0, 0, 0, 0);
+        nativePath.target("runner", 100, 100, 0);
+        nativePath.sample(1, 0, 3, 0);
+        require(nativePath.advance(1, "native", 3, 0, 3, 0), "real motion on a native path");
+        nativePath.beginRoute(0, 3, 0);
+        nativePath.verifiedArrival(100, "resumed", .5, 0, 3.5, 0);
+        require(nativePath.lastRoute() == 1, "previous native motion cannot be credited a second time");
+    }
+
+    private static void confirmedMotionThroughACrowd() {
+        RouteProgress progress = new RouteProgress(0, 0, 0, 0);
+        progress.waiting(1);
+        progress.beginRoute(0, 0, 0);
+        progress.verifiedArrival(100, "first", 1, 1, 0, 0);
+        require(progress.lastRoute() == 0, "one arrival alone does not prove sustained travel");
+        require(progress.planningWaitUntil(false) == 180 && progress.waitingUntil() == 640,
+                "a first step can only use the existing allowance through the next scan");
+        progress.beginRoute(1, 0, 0);
+        require(progress.planningWaitUntil(false) == 0, "a replan clears old handoff evidence");
+        progress.verifiedArrival(200, "second", 1, 2, 0, 0);
+        require(progress.lastRoute() == 0, "replanning cannot carry over old arrivals");
+        progress.verifiedArrival(300, "third", 1, 3, 0, 0);
+        require(progress.lastRoute() == 300 && progress.lastCombat() == 0,
+                "physical movement through two proven waypoints is navigation progress");
+        progress.verifiedArrival(400, "fourth", 1, 4, 0, 0);
+        progress.verifiedArrival(500, "back", 1, 3, 0, 0);
+        require(progress.lastRoute() == 300, "back-and-forth movement is not new progress");
+        progress.beginRoute(1, 0, 0);
+        progress.verifiedArrival(600, "second", 1, 2, 0, 0);
+        progress.verifiedArrival(700, "third", 1, 3, 0, 0);
+        require(progress.lastRoute() == 300, "replaying a previous route cannot renew its old credit");
     }
     private static void productiveSearchHasAFiniteIndependentLease() {
         RouteProgress progress = new RouteProgress(0,0,0,0);

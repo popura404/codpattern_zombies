@@ -55,6 +55,7 @@ public final class NavigationGraphCache {
     private final TransientCapacity transientCapacity;
     private final TransientCapacity serverTransientCapacity;
     private final Set<TransientLease> transientLeases = new HashSet<>();
+    private RouteEdgePool routeEdges;
     private Consumer<TileKey> readObserver;
     private Set<TileKey> lastInvalidatedTiles = Set.of();
     private final LinkedHashMap<TileKey, TileData> tiles = new LinkedHashMap<>(16, .75f, true);
@@ -109,6 +110,8 @@ public final class NavigationGraphCache {
             return Math.min(transientCapacity.available(), serverTransientCapacity == null
                     ? Integer.MAX_VALUE : serverTransientCapacity.available());
         }
+        /** The room or server has at most a quarter of one room's capacity to spare. */
+        boolean underPressure() { return available() <= transientCapacity.limit() / 4; }
         public boolean reserve(int entries) {
             if (entries < 0) throw new IllegalArgumentException("Negative transient reservation");
             if (closed || entries > available()) return false;
@@ -137,6 +140,10 @@ public final class NavigationGraphCache {
     public TransientLease transientLease() {
         TransientLease lease = new TransientLease(); transientLeases.add(lease); return lease;
     }
+    RouteEdgePool.References sharedRouteEdges() {
+        if (routeEdges == null) routeEdges = new RouteEdgePool(transientLease());
+        return routeEdges.new References();
+    }
     public static int edgeTransientEntries(TraversalEdge edge) {
         return 4 + edge.dependencies().size() + edge.controlPoints().size();
     }
@@ -149,16 +156,27 @@ public final class NavigationGraphCache {
     public long cacheHits() { return cacheHits; }
     public void updateTime(long gameTime) { this.gameTime = gameTime; }
     public Object geometryCell(MovementProfile profile, double feetY, BlockPos position) {
-        if (!tiles.containsKey(TileKey.at(position))) return null;
-        tiles.get(TileKey.at(position)); // Touch the same resident tile LRU as fine adjacency.
-        GeometryKey key = new GeometryKey(profile, feetY, position.immutable());
+        return geometryCell(new GeometryKey(profile, feetY, position), TileKey.at(position));
+    }
+    /** One read-only probe per scan and feet height. The moving key is never inserted. */
+    final class CellReader {
+        private final GeometryKey probe;
+        CellReader(MovementProfile profile, double feetY, BlockPos.MutableBlockPos cursor) {
+            probe = new GeometryKey(profile, feetY, cursor);
+        }
+        Object read(TileKey tile) { return geometryCell(probe, tile); }
+    }
+    private Object geometryCell(GeometryKey key, TileKey tile) {
+        if (tiles.get(tile) == null) return null;
         GeometryValue cached = geometryCells.get(key);
         if (cached == null) return null;
         if (gameTime - cached.observedTick() >= 40) { removeGeometryCell(key); return null; }
         return cached.value();
     }
     public boolean putGeometryCell(MovementProfile profile, double feetY, BlockPos position, Object value) {
-        TileKey tile = TileKey.at(position);
+        return putGeometryCell(profile, feetY, position, TileKey.at(position), value);
+    }
+    boolean putGeometryCell(MovementProfile profile, double feetY, BlockPos position, TileKey tile, Object value) {
         if (version(tile) < 0) return false;
         if (!tiles.containsKey(tile)) {
             Set<TileKey> protectedTiles = pinned(); protectedTiles.add(tile);
@@ -460,6 +478,7 @@ public final class NavigationGraphCache {
         portalPaths.clear(); portalIndex.clear(); portalDependencies.clear(); portalEdgeReferences = 0;
         geometryCells.clear(); geometryIndex.clear();
         for (TransientLease lease : Set.copyOf(transientLeases)) lease.close();
+        routeEdges = null;
         lastInvalidatedTiles = Set.of(); readObserver = null;
     }
     private static final class TileData {

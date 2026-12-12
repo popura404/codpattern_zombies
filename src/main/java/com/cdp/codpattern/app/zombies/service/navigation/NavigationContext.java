@@ -14,10 +14,20 @@ import java.util.function.Supplier;
 
 /** One room incarnation. Suppliers and predicates must only be evaluated on the server thread. */
 public record NavigationContext(RoomId roomId, ServerLevel level, AABB bounds,
-        Supplier<List<ServerPlayer>> validPlayers, Predicate<Mob> ownership, UUID lifecycleId) {
+        Supplier<List<ServerPlayer>> validPlayers, Predicate<Mob> ownership, UUID lifecycleId,
+        Predicate<ServerPlayer> playerMembership) {
+    public NavigationContext(RoomId roomId, ServerLevel level, AABB bounds,
+            Supplier<List<ServerPlayer>> validPlayers, Predicate<Mob> ownership, UUID lifecycleId) {
+        this(roomId, level, bounds, validPlayers, ownership, lifecycleId, null);
+    }
+
     public NavigationContext {
         Objects.requireNonNull(roomId); Objects.requireNonNull(level); Objects.requireNonNull(bounds);
         Objects.requireNonNull(validPlayers); Objects.requireNonNull(ownership); Objects.requireNonNull(lifecycleId);
+        if (playerMembership == null) playerMembership = player -> {
+            List<ServerPlayer> players = validPlayers.get();
+            return players != null && players.contains(player);
+        };
         if (!Double.isFinite(bounds.minX + bounds.minY + bounds.minZ + bounds.maxX + bounds.maxY + bounds.maxZ)
                 || bounds.getXsize() <= 0 || bounds.getYsize() <= 0 || bounds.getZsize() <= 0) {
             throw new IllegalArgumentException("Navigation requires finite, nonempty map bounds");
@@ -34,8 +44,7 @@ public record NavigationContext(RoomId roomId, ServerLevel level, AABB bounds,
         if (!owns(mob) || !contains(mob.position()) || player == null || player.level() != level
                 || !player.isAlive() || player.isRemoved() || player.isSpectator() || !contains(player.position())) return false;
         try {
-            List<ServerPlayer> players = validPlayers.get();
-            return players != null && players.contains(player);
+            return playerMembership.test(player);
         } catch (RuntimeException unavailable) {
             return false;
         }

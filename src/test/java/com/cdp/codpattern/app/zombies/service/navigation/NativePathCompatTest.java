@@ -16,12 +16,20 @@ public final class NativePathCompatTest {
         SurfaceNode to = new SurfaceNode(new Vec3(.5, 1.5, .5), 1);
         TraversalEdge shared = new TraversalEdge(from, to, TraversalEdge.Action.STEP,
                 List.of(from.feet(), to.feet()), 1, Map.of());
-        Path first = LayeredNavigationRuntime.shortPath(shared);
-        Path second = LayeredNavigationRuntime.shortPath(shared);
+        Path first = NativeSegment.shortPath(shared);
+        Path second = NativeSegment.shortPath(shared);
+        Path onward = NativeSegment.validatedPath(shared, true);
+        require(onward.getNextNodeIndex() == 1 && NativeSegment.sameSegment(onward, shared)
+                        && NativeSegment.validatedPath(shared, false).getNextNodeIndex() == 0,
+                "a grounded sweep resumes at its destination without walking back to an unproved departure");
+        TraversalEdge door = new TraversalEdge(from, to, TraversalEdge.Action.NATIVE_INTERACTION,
+                shared.controlPoints(), shared.cost(), Map.of());
+        require(NativeSegment.validatedPath(door, true).getNextNodeIndex() == 0,
+                "a door interaction still exposes its full approach to vanilla");
         require(first != second && first.getNode(0) != second.getNode(0)
                         && first.getNode(1) != second.getNode(1),
                 "two consumers of one immutable edge must own distinct paths and mutable nodes");
-        require(first.sameAs(second) && LayeredNavigationRuntime.sameSegment(second, shared),
+        require(first.sameAs(second) && NativeSegment.sameSegment(second, shared),
                 "an equivalent native-retained Path remains valid without identity equality");
         require(first.getNode(0).asBlockPos().equals(new BlockPos(-1, 1, 0))
                         && first.getEndNode().asBlockPos().equals(new BlockPos(0, 2, 0)),
@@ -30,17 +38,17 @@ public final class NativePathCompatTest {
         first.replaceNode(1, new Node(8, 2, 0));
         require(second.getNextNodeIndex() == 0 && second.getEndNode().x == 0,
                 "advancing or replacing one path must not alter another consumer");
-        require(!LayeredNavigationRuntime.sameSegment(first, shared),
+        require(!NativeSegment.sameSegment(first, shared),
                 "native replacement outside the proven corridor must be rejected");
         second.truncateNodes(1);
-        require(!LayeredNavigationRuntime.sameSegment(second, shared),
+        require(!NativeSegment.sameSegment(second, shared),
                 "native clipping before the proven endpoint cannot count as segment completion");
         Path shortSuffix = new Path(new ArrayList<>(List.of(new Node(0, 2, 0))), new BlockPos(0, 2, 0), true);
-        require(LayeredNavigationRuntime.sameSegment(shortSuffix, shared),
+        require(NativeSegment.sameSegment(shortSuffix, shared),
                 "a native suffix that preserves the proven endpoint is still the same segment");
         Path shortcut = new Path(new ArrayList<>(List.of(new Node(-1, 1, 0), new Node(0, 2, 1),
                 new Node(0, 2, 0))), new BlockPos(0, 2, 0), true);
-        require(!LayeredNavigationRuntime.sameSegment(shortcut, shared),
+        require(!NativeSegment.sameSegment(shortcut, shared),
                 "a native detour outside the validated two-node edge needs a fresh proof");
         List<TraversalEdge> delayedPlan = new ArrayList<>();
         for (int x = 0; x < 8; x++) delayedPlan.add(walk(x + .5, 1, x + 1.5, 1));
@@ -56,6 +64,13 @@ public final class NativePathCompatTest {
         SurfaceNode floor = new SurfaceNode(new Vec3(6.5, 1, .5), 1);
         TraversalEdge drop = new TraversalEdge(top, floor, TraversalEdge.Action.DROP,
                 List.of(top.feet(), new Vec3(6.5, 65, .5), floor.feet()), 65, Map.of());
+        require(LayeredNavigationRuntime.canPassOffCentre(delayedPlan.get(0), delayedPlan.get(1)),
+                "two ordinary centred walking edges can join from the proven standing pose");
+        require(!LayeredNavigationRuntime.canPassOffCentre(shared, delayedPlan.get(0)),
+                "a half-height departure retains precise arrival");
+        require(!LayeredNavigationRuntime.canPassOffCentre(delayedPlan.get(0), drop)
+                        && !LayeredNavigationRuntime.canPassOffCentre(drop, delayedPlan.get(0)),
+                "drop departures and landings retain their own validation");
         require(LayeredNavigationRuntime.routeEntryIndex(List.of(shared, drop), new Vec3(6, 33, .5)) == 0,
                 "a projection through a deep shaft cannot manufacture an adopted departure");
         preciseArrivalSurvivesTheNativePathBeingCleared();
@@ -66,13 +81,13 @@ public final class NativePathCompatTest {
 
     private static void preciseArrivalSurvivesTheNativePathBeingCleared() {
         TraversalEdge edge = walk(.5, 1, 1.5, 1);
-        Path nativePath = LayeredNavigationRuntime.shortPath(edge);
+        Path nativePath = NativeSegment.shortPath(edge);
         Vec3 nearEnd = new Vec3(1.15, 1, .5);
-        require(!LayeredNavigationRuntime.finishPrecisely(RouteExecutionState.Phase.FOLLOW,
+        require(!NativeSegment.finishPrecisely(RouteExecutionState.Phase.FOLLOW,
                         nativePath, edge, nearEnd, true),
                 "an unfinished native path still owns its approach to the endpoint");
         while (!nativePath.isDone()) nativePath.advance();
-        require(LayeredNavigationRuntime.finishPrecisely(RouteExecutionState.Phase.FOLLOW,
+        require(NativeSegment.finishPrecisely(RouteExecutionState.Phase.FOLLOW,
                         nativePath, edge, nearEnd, true),
                 "vanilla waypoint completion hands the remaining physical approach to precise movement");
 
@@ -82,22 +97,22 @@ public final class NativePathCompatTest {
         nativePath = null;
         for (int tick = 1; tick <= 20; tick++) {
             Vec3 approaching = nearEnd.add(tick * .004, 0, 0);
-            require(LayeredNavigationRuntime.finishPrecisely(RouteExecutionState.Phase.PRECISE,
+            require(NativeSegment.finishPrecisely(RouteExecutionState.Phase.PRECISE,
                             nativePath, edge, approaching, true),
                     "cleared navigation must retain a slow precise approach on tick " + tick);
         }
-        require(!LayeredNavigationRuntime.finishPrecisely(RouteExecutionState.Phase.FOLLOW,
+        require(!NativeSegment.finishPrecisely(RouteExecutionState.Phase.FOLLOW,
                         null, edge, nearEnd, true),
                 "a missing native path alone cannot manufacture a completed approach");
-        require(!LayeredNavigationRuntime.finishPrecisely(RouteExecutionState.Phase.PRECISE,
+        require(!NativeSegment.finishPrecisely(RouteExecutionState.Phase.PRECISE,
                         null, edge, new Vec3(.69, 1, .5), true),
                 "external displacement beyond the local endpoint tolerance requires a fresh approach");
-        require(!LayeredNavigationRuntime.finishPrecisely(RouteExecutionState.Phase.PRECISE,
+        require(!NativeSegment.finishPrecisely(RouteExecutionState.Phase.PRECISE,
                         null, edge, nearEnd, false),
                 "airborne displacement cannot inherit a grounded precise approach");
-        Path wrongPath = LayeredNavigationRuntime.shortPath(walk(.5, 1, 2.5, 1));
+        Path wrongPath = NativeSegment.shortPath(walk(.5, 1, 2.5, 1));
         while (!wrongPath.isDone()) wrongPath.advance();
-        require(!LayeredNavigationRuntime.finishPrecisely(RouteExecutionState.Phase.FOLLOW,
+        require(!NativeSegment.finishPrecisely(RouteExecutionState.Phase.FOLLOW,
                         wrongPath, edge, nearEnd, true),
                 "finishing an unrelated native path cannot claim this proven endpoint");
     }
@@ -163,6 +178,14 @@ public final class NativePathCompatTest {
                 "cold planning without a usable route still gives vanilla a chance after twenty ticks");
         require(!state.needsNativeOpportunity(520, true, false),
                 "cold planning cannot hand control to native navigation while its terrain is missing");
+        require(state.yieldWhilePlanning(520, false, NavigationPlanner.ApproachStatus.ORDINARY),
+                "ordinary planning still hands off after twenty ticks");
+        require(!state.yieldWhilePlanning(579, false, NavigationPlanner.ApproachStatus.DRIFTING_ON_FLOOR)
+                        && state.yieldWhilePlanning(580, false, NavigationPlanner.ApproachStatus.DRIFTING_ON_FLOOR),
+                "protecting the starting floor is limited to eighty ticks");
+        require(!state.yieldWhilePlanning(580, false, NavigationPlanner.ApproachStatus.READY)
+                        && !state.yieldWhilePlanning(580, true, NavigationPlanner.ApproachStatus.DRIFTING_ON_FLOOR),
+                "consume ready routes first and keep unloaded terrain guarded");
     }
 
     private static RoutePlan plan(List<TraversalEdge> edges) {

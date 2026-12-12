@@ -8,6 +8,7 @@ import java.util.Objects;
 
 /** Independent movement, route, combat and finite waiting clocks; no world access. */
 public final class RouteProgress {
+    private static final double VERIFIED_DISTANCE = 1.5;
     private static final long SEARCH_LEASE_TICKS = 160;
     private static final long SEARCH_HARD_LIMIT_TICKS = 3200;
     private static final long SEARCH_NODE_BATCH = 16;
@@ -20,10 +21,15 @@ public final class RouteProgress {
     private String targetContext;
     private double targetX, targetY, targetZ;
     private boolean targetObserved, loop, waitingSpent;
+    private double routeX, routeY, routeZ;
+    private double lowestCreditedY, highestCreditedY;
+    private int confirmedSteps;
+    private long handoffUntil;
 
     public RouteProgress(long now, double x, double y, double z) {
         motion = new ZombiesNavigationProgressTracker(now, x, y, z);
         lastRoute = lastCombat = now;
+        lowestCreditedY = highestCreditedY = y;
     }
 
     public void sample(long now, double x, double y, double z) {
@@ -50,10 +56,46 @@ public final class RouteProgress {
         if (loop && !furthest.containsKey(edge)) { loop = false; history.clear(); }
         if (loop || distance < before + 0.2 - 1.0E-8) return false;
         if (!motion.credit(now, x, y, z)) return false;
+        recordMovement(now, edge, distance, y);
+        return true;
+    }
+
+    void beginRoute(double x, double y, double z) {
+        routeX = x; routeY = y; routeZ = z;
+        confirmedSteps = 0;
+        handoffUntil = 0;
+    }
+
+    /**
+     * Lateral pushing can swamp the short-window net movement ratio. A second
+     * source of evidence is net displacement through consecutive, physically
+     * verified arrivals on one plan. An already credited edge earns nothing.
+     */
+    void verifiedArrival(long now, String edge, double edgeLength, double x, double y, double z) {
+        double displacement = square(x-routeX) + square(y-routeY) + square(z-routeZ);
+        // A push may switch lanes and force a replan halfway up a flight.
+        // A supported landing beyond the entire credited height interval is
+        // independent evidence across plans, only towards the target floor.
+        // Neither moving the target nor replanning resets that interval.
+        double knownY = Math.max(lowestCreditedY, Math.min(highestCreditedY, y));
+        boolean newHeight = targetObserved && Math.abs(knownY - targetY) - Math.abs(y - targetY) >= VERIFIED_DISTANCE;
+        if (!newHeight && (++confirmedSteps < 2 || displacement < VERIFIED_DISTANCE * VERIFIED_DISTANCE)) {
+            // A single verified departure may consume the remainder of the
+            // original wait for one scan. It cannot earn progress or extra time.
+            if (displacement >= .5 * .5 && !loop && !furthest.containsKey(edge))
+                handoffUntil = Math.min(waitingUntil, now + 80);
+            return;
+        }
+        beginRoute(x, y, z);
+        if (!loop && !furthest.containsKey(edge)) recordMovement(now, edge, edgeLength, y);
+    }
+
+    private void recordMovement(long now, String edge, double distance, double y) {
+        lowestCreditedY = Math.min(lowestCreditedY, y);
+        highestCreditedY = Math.max(highestCreditedY, y);
         furthest.put(edge, distance);
         while (furthest.size() > 256) furthest.remove(furthest.keySet().iterator().next());
         useful(now);
-        return true;
     }
 
     public void completed(long now, String edge) {
@@ -113,7 +155,7 @@ public final class RouteProgress {
         searchWaitingUntil = Math.max(searchWaitingUntil, Math.min(hardDeadline, now + SEARCH_LEASE_TICKS));
     }
     private void clearSearchActivity() {
-        searchGeneration = observedSearchNodes = creditedSearchNodes = searchWaitingUntil = 0;
+        searchGeneration = observedSearchNodes = creditedSearchNodes = searchWaitingUntil = handoffUntil = 0;
     }
     /** A conclusive exhausted target round ends its allowance; rechecking alone cannot reopen it. */
     public void retireWaiting() {
@@ -127,7 +169,7 @@ public final class RouteProgress {
     public long planningWaitUntil() { return planningWaitUntil(true); }
     /** Keep only the earned lease through READY/validation handoff until real movement or expiry. */
     public long planningWaitUntil(boolean waitingForPlanning) {
-        return Math.max(waitingForPlanning ? waitingUntil : 0, searchWaitingUntil);
+        return Math.max(waitingForPlanning ? waitingUntil : handoffUntil, searchWaitingUntil);
     }
     public boolean loopDetected() { return loop; }
     public int historySize() { return history.size() + portals.size(); }

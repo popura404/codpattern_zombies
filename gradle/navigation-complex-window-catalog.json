@@ -245,6 +245,286 @@
       "performanceGate": true
     }
   ],
+  "retarget": [
+    {
+      "testName": "followsupperplayeracrosstiles",
+      "performanceGate": true
+    },
+    {
+      "testName": "keepstheascentwhentheplayerstartsmoving",
+      "performanceGate": true
+    },
+    {
+      "testName": "climbstoplayerjumpinginplace",
+      "performanceGate": true
+    },
+    {
+      "testName": "pursuesplayerrunningandjumpingacrossthegallery",
+      "performanceGate": true
+    },
+    {
+      "testName": "keepsanascentwhileanothergoalcontrolsmovement",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightoriginalzombiesfollowaplayerupdistantstairs",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfouroriginalzombiesfollowaplayerupdistantstairs",
+      "performanceGate": true
+    },
+    {
+      "testName": "sixtyfouroriginalzombiessharethedistantstairs",
+      "performanceGate": true
+    },
+    {
+      "testName": "asingleopenstaircolumnstillcarriesthewave",
+      "performanceGate": true
+    }
+  ],
+  "long-range": [
+    {
+      "testName": "followacross175blocks",
+      "performanceGate": true
+    },
+    {
+      "testName": "weavethrough175blockhall",
+      "performanceGate": true
+    },
+    {
+      "testName": "backtracktoreachaplayer175blocksaway",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightzombiesbacktrackwhenthelonggatecloses",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourbacktrackwhenthelonggatecloses",
+      "performanceGate": true
+    },
+    {
+      "testName": "climbtenfloors100blocks",
+      "performanceGate": true
+    },
+    {
+      "testName": "descendtenfloors100blocks",
+      "performanceGate": true
+    },
+    {
+      "testName": "cross175thenclimb100",
+      "performanceGate": true
+    },
+    {
+      "testName": "descend100thencross175",
+      "performanceGate": true
+    },
+    {
+      "testName": "crossadiagonal175blockatriumandclimb100",
+      "performanceGate": true
+    },
+    {
+      "testName": "cross175thenclimb100tomovingplayer",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightzombiescross175thenclimb100",
+      "performanceGate": true
+    },
+    {
+      "testName": "sixtyfourpursuemovingplayeracross175andup100",
+      "performanceGate": true
+    },
+    {
+      "testName": "crosstenlongfloorsandclimb100",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightchaseacrosstenterraces",
+      "performanceGate": true
+    },
+    {
+      "testName": "ascend100withthelonghallhalfwayup",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightascend100withthelonghallhalfwayup",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourascendviatheskybridge",
+      "performanceGate": true
+    },
+    {
+      "testName": "descend100withthelonghallhalfwaydown",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightdescend100withthelonghallhalfwaydown",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourdescendviatheskybridge",
+      "performanceGate": true
+    },
+    {
+      "testName": "reachoverheadplayerviastairs175blocksaway",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightzombiessharetheremoteascent",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourzombiesreachtheoverheadplayer",
+      "performanceGate": true
+    },
+    {
+      "testName": "sixtyfourzombiesreachtheoverheadplayer",
+      "performanceGate": true
+    },
+    {
+      "testName": "reachlowerplayerviastairs175blocksaway",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightzombiessharetheremotedescent",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourdescend100viaremotestairs",
+      "performanceGate": true
+    },
+    {
+      "testName": "reachoffsetstairwellbeyondfourpartitions",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourfollowremoteoffsetstairs",
+      "performanceGate": true
+    },
+    {
+      "testName": "reroutewhenthelonghallcloses",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightreroutemidwaytotheremotestair",
+      "performanceGate": true
+    },
+    {
+      "testName": "reachplayerbeyondthestartviastairs175blocksaway",
+      "performanceGate": true
+    },
+    {
+      "testName": "reachoverheadplayerviatheoppositeatriumcorner",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightzombiessharetheatriumdetour",
+      "performanceGate": true
+    },
+    {
+      "testName": "descendviatheoppositeatriumcorner",
+      "performanceGate": true
+    },
+    {
+      "testName": "climb100withstairsoffthe175blockaxis",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightpursueviatheremotesidewall",
+      "performanceGate": true
+    },
+    {
+      "testName": "findtheinteriorstairstotheoverheadplayer",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightfindinteriorstairsintheopenhall",
+      "performanceGate": true
+    },
+    {
+      "testName": "descendviainteriorstairsintheopenhall",
+      "performanceGate": true
+    },
+    {
+      "testName": "cross175withstairsinsidetheatrium",
+      "performanceGate": true
+    },
+    {
+      "testName": "ignoreasealedrunofstairsandreachtherealflight",
+      "performanceGate": true
+    },
+    {
+      "testName": "useordinaryfullblockstoclimb100",
+      "performanceGate": true
+    },
+    {
+      "testName": "sixtyfourturnonalltenterraces",
+      "performanceGate": true
+    },
+    {
+      "testName": "sixtyfourdescendalltenterraces",
+      "performanceGate": true
+    },
+    {
+      "testName": "sixtyfourfindthewiderreturnflights",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourcross175andclimbtwentyfiveflights",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourdescendtwentyfiveflightsandcross175",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightclimbtwentynarrowflights",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightdescendtwentynarrowflights",
+      "performanceGate": true
+    },
+    {
+      "testName": "sixtyfourdescendbeforecrossing175",
+      "performanceGate": true
+    },
+    {
+      "testName": "sixtyfourclimbfullblocksandreturn175",
+      "performanceGate": true
+    },
+    {
+      "testName": "sixtyfourclimbmirroredterraces",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourcross175andclimbnarrowstairs",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourdescendnarrowstairsandcross175",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightdescendthirteenfloorscrossthebridgethentwelvemore",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourtakeremotestairstorunnerabove",
+      "performanceGate": true
+    },
+    {
+      "testName": "twentyfourtakeremotestairstorunnerbelow",
+      "performanceGate": true
+    },
+    {
+      "testName": "eightchaserunnerviasidestaircase",
+      "performanceGate": true
+    }
+  ],
   "stairs": [
     {
       "testName": "originalzombieclimbsdistantstairspastlowstepstofixedupperplayer",

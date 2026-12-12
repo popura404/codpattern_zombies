@@ -55,9 +55,10 @@ public final class ZombiesGroundNavigationService {
     }
 
     public static boolean isInstalled(Mob mob) {
-        return observer(mob) != null
-                || LayeredNavigationRuntime.of(mob) != null;
+        return LayeredNavigationRuntime.of(mob) != null || hasLegacyObserver(mob);
     }
+
+    static boolean hasLegacyObserver(Mob mob) { return observer(mob) != null; }
 
     public static boolean usesLayered(Mob mob) {
         return LayeredNavigationRuntime.of(mob) != null;
@@ -66,6 +67,11 @@ public final class ZombiesGroundNavigationService {
     public static boolean isLayeredTargetEligible(Mob mob, LivingEntity target) {
         var runtime = LayeredNavigationRuntime.of(mob);
         return runtime != null && runtime.eligible(mob, target);
+    }
+
+    public static boolean waitingForMelee(Mob mob) {
+        var runtime = LayeredNavigationRuntime.of(mob);
+        return runtime != null && runtime.waitingForMelee(mob);
     }
 
     public void cancelMob(UUID id) { if (layered != null) layered.cancelMob(id); }

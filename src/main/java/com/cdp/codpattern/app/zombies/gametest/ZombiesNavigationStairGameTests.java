@@ -1020,6 +1020,19 @@ public final class ZombiesNavigationStairGameTests {
     @GameTest(setupTicks = 20, template = "zombies_navigation_distant_stairs", batch = "navigation_distant_stairs", timeoutTicks = STAIR_DEADLINE + 10)
     public static void originalZombieClimbsDistantStairsPastLowStepsToFixedUpperPlayer(GameTestHelper helper) {
         ZombiesNavigationTestTiming.begin(helper, "distant-stairs-low-approach", false);
+        var fixture = distantStairs(helper);
+        try {
+            Mob mob = fixture.spawn("zombie", new BlockPos(24, 1, 7));
+            DistantStairRun run = new DistantStairRun(helper, fixture, mob);
+            helper.onEachTick(run::observe);
+        } catch (RuntimeException | Error failure) {
+            fixture.close();
+            ZombiesNavigationTestTiming.finish(helper, false);
+            throw failure;
+        }
+    }
+
+    static ZombiesNavigationGameTests.Fixture distantStairs(GameTestHelper helper) {
         var floorState = STAIR_FLOOR_BLOCK.defaultBlockState();
         helper.assertTrue(Block.isShapeFullBlock(floorState.getCollisionShape(helper.getLevel(),
                         helper.absolutePos(BlockPos.ZERO), CollisionContext.empty()))
@@ -1068,16 +1081,7 @@ public final class ZombiesNavigationStairGameTests {
             helper.setBlock(new BlockPos(x, support, z), Blocks.STONE_STAIRS.defaultBlockState()
                     .setValue(StairBlock.FACING, Direction.SOUTH));
         }
-        var fixture = new ZombiesNavigationGameTests.Fixture(helper, new Vec3(24.5, 15, 7.5), STAIR_ROOM_SIZE);
-        try {
-            Mob mob = fixture.spawn("zombie", new BlockPos(24, 1, 7));
-            DistantStairRun run = new DistantStairRun(helper, fixture, mob);
-            helper.onEachTick(run::observe);
-        } catch (RuntimeException | Error failure) {
-            fixture.close();
-            ZombiesNavigationTestTiming.finish(helper, false);
-            throw failure;
-        }
+        return new ZombiesNavigationGameTests.Fixture(helper, new Vec3(24.5, 15, 7.5), STAIR_ROOM_SIZE);
     }
 
     private static final class DistantStairRun {

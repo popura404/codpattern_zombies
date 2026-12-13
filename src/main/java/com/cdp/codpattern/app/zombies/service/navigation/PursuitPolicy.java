@@ -19,8 +19,6 @@ final class PursuitPolicy {
     private static final int PARTIAL_PATH_TICKS = 80;
     private static final int ENDPOINT_STALL_TICKS = 20;
     private static final int LONG_APPROACH_STEPS = 3 * NavigationTuning.TILE_SIZE;
-    private static final double MAX_PEER_HEIGHT = 4;
-    private static final double MAX_PEER_RADIUS = 3;
 
     static boolean longApproach(int steps) { return steps >= LONG_APPROACH_STEPS; }
     static boolean continuousSample(Vec3 previous, Vec3 player) {
@@ -34,10 +32,6 @@ final class PursuitPolicy {
         if (Math.abs(start.y - goal.y) - remaining >= NavigationTuning.TILE_SIZE) return true;
         return remaining <= DIFFERENT_FLOOR
                 && start.distanceTo(goal) - feet.distanceTo(goal) >= 2 * NavigationTuning.TILE_SIZE;
-    }
-
-    static boolean nearby(Vec3 feet, Vec3 peer) {
-        return feet.distanceToSqr(peer) < MAX_PEER_HEIGHT * MAX_PEER_HEIGHT + MAX_PEER_RADIUS * MAX_PEER_RADIUS;
     }
 
     private UUID following;
@@ -128,68 +122,6 @@ final class PursuitPolicy {
 
     void reset() {
         following = null;
-    }
-
-    // The first edge off a non-centred spawn is frequently a precise
-    // correction on level ground. It can be starved by the same stream of
-    // passing mobs as a WALK. Only waive all extra spacing on level edges.
-    static boolean levelApproach(TraversalEdge edge) {
-        return (edge.action() == TraversalEdge.Action.WALK || edge.action() == TraversalEdge.Action.PRECISE_MOVE)
-                && Math.abs(edge.to().feet().y - edge.from().feet().y) <= NavigationTuning.EPSILON;
-    }
-
-    /**
-     * A narrow entrance can be approached from opposite sides. The shared
-     * outgoing step distinguishes a merge from unrelated crossing traffic.
-     * Let a peer clear the entrance first. Among arrivals at the same point,
-     * physical proximity and then entity id give a strict local order.
-     */
-    static boolean clearingEntrance(TraversalEdge approach, TraversalEdge exit, Vec3 feet,
-                                    TraversalEdge peer, TraversalEdge peerExit, Vec3 other,
-                                    boolean peerFirstOnTie) {
-        if (exit == null) return false;
-        Vec3 corner = approach.to().feet(), onward = exit.to().feet();
-        double distance = feet.distanceToSqr(corner);
-        double occupied = other.distanceToSqr(corner);
-        if (distance > 1.75 * 1.75 || occupied >= 1 || Math.abs(other.y - corner.y) > .5) return false;
-        Vec3 start = peer.from().feet(), end = peer.to().feet();
-        if (start.equals(corner) && end.equals(onward)) {
-            // Hold the last stair before a sharp turn until the landing is
-            // clear. Once in the straight lane, ordinary following and its
-            // bounded merge priority already handle a leader in front.
-            Vec3 from = approach.from().feet();
-            double dx = corner.x - from.x, dz = corner.z - from.z;
-            double ex = onward.x - corner.x, ez = onward.z - corner.z;
-            return dx * ex + dz * ez <= Math.abs(dx * ez - dz * ex);
-        }
-        if (peerExit == null || !end.equals(corner) || !peerExit.to().feet().equals(onward)
-                || !levelApproach(peer) || start.equals(approach.from().feet())) return false;
-        return occupied < distance || occupied == distance && peerFirstOnTie;
-    }
-
-    /** Leave braking room on the same directed passage, especially at the lip of a stair. */
-    static boolean followingTooClosely(Vec3 feet, TraversalEdge edge, Vec3 peer, TraversalEdge ahead,
-                                       double combinedRadius, boolean merging) {
-        double x = peer.x - feet.x, z = peer.z - feet.z;
-        // A vanilla jump temporarily adds up to 1.25 blocks to the step separation.
-        if (Math.abs(feet.y - peer.y) > MAX_PEER_HEIGHT || x * x + z * z >= MAX_PEER_RADIUS * MAX_PEER_RADIUS)
-            return false;
-        boolean stairs = edge.action() == TraversalEdge.Action.STEP || ahead.action() == TraversalEdge.Action.STEP;
-        // At the foot of a flight, a long-waiting follower can get cut
-        // off by successive arrivals from another lane. Keep body clearance
-        // here, and restore the full gap as soon as the leader rises or falls.
-        boolean atMerge = merging && Math.abs(feet.y - peer.y) <= NavigationTuning.EPSILON;
-        double gap = atMerge ? combinedRadius : combinedRadius + (stairs ? 1 : .7);
-        if (x * x + z * z >= gap * gap) return false;
-        Vec3 start = edge.from().feet(), end = edge.to().feet();
-        double dx = end.x - start.x, dz = end.z - start.z;
-        if (x * dx + z * dz <= 0) return false;
-        Vec3 otherStart = ahead.from().feet(), otherEnd = ahead.to().feet();
-        if (Math.abs(end.y - otherEnd.y) > (stairs ? 3 : .5)) return false;
-        if (dx * (otherEnd.x - otherStart.x) + dz * (otherEnd.z - otherStart.z) <= 0) return false;
-        double cross = x * dz - z * dx;
-        double width = combinedRadius + .15;
-        return cross * cross < width * width * (dx * dx + dz * dz);
     }
 
     private static double horizontalDistanceSquared(Vec3 a, Vec3 b) {

@@ -36,7 +36,10 @@ final class StairSurvey {
         y = Mth.floor(start.y) + (rise < 0 ? -1 : 0);
         sourceX = Mth.floor(start.x) >> 4;
         sourceZ = Mth.floor(start.z) >> 4;
-        chunks = BlockPos.spiralAround(new BlockPos(sourceX, 0, sourceZ), CHUNK_RADIUS,
+        // For a final flight, look only in the starting chunk and its eight
+        // neighbours. Short ledges without nearby stairs keep their normal search.
+        int radius = PursuitSearchOrder.spansFloors(goal.y - start.y) ? CHUNK_RADIUS : 1;
+        chunks = BlockPos.spiralAround(new BlockPos(sourceX, 0, sourceZ), radius,
                 Direction.EAST, Direction.SOUTH).iterator();
     }
 

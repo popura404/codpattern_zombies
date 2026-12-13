@@ -24,6 +24,8 @@ public final class NavigationPlannerCompatTest {
         pressureOnlySplitsProvedPursuitLandings();
         aLateWaveCanStartAtTheSecondLanding();
         guideCannotInventAClosedLanding();
+        closedStairsCannotHideTheLastDrop();
+        cachedHalfStepCannotCrowdOutAClearStair();
         unknownFrontierResumesAfterChunkLoads();
         resourcePressureIsNotUnreachable();
         dropIsDirectedAndDoesNotMergeRegions();
@@ -72,7 +74,7 @@ public final class NavigationPlannerCompatTest {
         deferredDetailsCompleteMissingConnectionsBeforeDeclaringUnreachable();
         blockedDetailedBranchDoesNotStarveAnotherExit();
         reopenedCoarseNodePropagatesItsImprovedDistance();
-        System.out.println("NavigationPlannerCompatTest: 53 checks passed");
+        System.out.println("NavigationPlannerCompatTest: 55 checks passed");
     }
     private static void provenCoarseRouteDoesNotOpenDetailedGeometry() {
         for (int work : new int[]{1, 64}) {
@@ -271,6 +273,76 @@ public final class NavigationPlannerCompatTest {
                 guided.close();
             }
             require(cache.stats().transientEntries() == 0, "a guided ascent releases all records and shared edges");
+        }
+    }
+
+    private static void cachedHalfStepCannotCrowdOutAClearStair() {
+        for (boolean open : new boolean[]{false, true}) {
+            NavigationGraphCache cache = new NavigationGraphCache();
+            Map<SurfaceNode, List<TraversalEdge>> graph = new HashMap<>();
+            SurfaceNode start = node(cache, 17.5, 11, 6.5), lip = node(cache, 16.5, 11, 6.5);
+            SurfaceNode fraction = node(cache, 16.2, 10.5, 6.5), lower = node(cache, 15.5, 10, 6.5);
+            var half = edge(cache, start, fraction, TraversalEdge.Action.PRECISE_MOVE);
+            var centre = edge(cache, start, lip, TraversalEdge.Action.WALK);
+            require(cache.putEdges(start, PROFILE, open ? List.of(half, centre) : List.of(half)),
+                    "a prior detailed search already checked this entrance");
+            connect(graph, edge(cache, fraction, lower, TraversalEdge.Action.PRECISE_MOVE));
+            connect(graph, edge(cache, lip, lower, TraversalEdge.Action.STEP));
+            SurfaceNode previous = lower;
+            for (int i = 1; i <= 4; i++) {
+                SurfaceNode next = node(cache, 15.5 - i, 10 - i, 6.5);
+                connect(graph, edge(cache, previous, next, TraversalEdge.Action.STEP));
+                previous = next;
+            }
+            try (var search = search(cache, start, previous, graph, 64)) {
+                search.trackApproach(null, () -> true);
+                search.suggestStairEntrance(start.feet());
+                run(search, 1, 500);
+                require(search.result().status() == PlanningResult.Status.READY
+                                && search.result().plan().edges().get(0).equals(open ? centre : half),
+                        "prefer a whole step on a known flight without discarding the only half step");
+            }
+            require(cache.stats().transientEntries() == 0, "release cached descent records");
+        }
+    }
+
+    private static void closedStairsCannotHideTheLastDrop() {
+        for (int work : new int[]{1, 16}) for (boolean hint : new boolean[]{false, true}) {
+            NavigationGraphCache cache = new NavigationGraphCache();
+            Map<SurfaceNode, List<TraversalEdge>> graph = new HashMap<>();
+            SurfaceNode start = node(cache, 0, 10), stair = node(cache, -1, 10), ledge = node(cache, 1, 10);
+            connect(graph, edge(cache, start, ledge, TraversalEdge.Action.WALK));
+            connect(graph, edge(cache, start, stair, TraversalEdge.Action.WALK));
+            connect(graph, edge(cache, stair, node(cache, -2, 9), TraversalEdge.Action.STEP));
+            SurfaceNode previous = node(cache, 2, 7);
+            var drop = edge(cache, ledge, previous, TraversalEdge.Action.DROP);
+            connect(graph, drop);
+            for (int y = 6; y >= 0; y--) {
+                SurfaceNode next = node(cache, 9 - y, y);
+                connect(graph, edge(cache, previous, next, TraversalEdge.Action.STEP));
+                previous = next;
+            }
+            List<SurfaceNode> opened = new ArrayList<>();
+            var search = new NavigationPlanner.Search(start, previous.feet(), UUID.randomUUID(), PROFILE, cache,
+                    from -> {
+                        opened.add(from);
+                        return graphScan(graph.getOrDefault(from, List.of()));
+                    }, NavigationPlanner.RecordPool.bounded(64));
+            try {
+                search.trackApproach(null, () -> true);
+                search.suggestStairEntrance(hint ? stair.feet() : null);
+                run(search, work, 500);
+                require(search.result().status() == PlanningResult.Status.READY,
+                        "a false stair bearing cannot rule out a descent");
+                require(opened.get(1).equals(hint ? stair : ledge),
+                        "a positive bearing changes the first branch only when a staircase was seen");
+                List<TraversalEdge> route = search.result().plan().edges();
+                require(route.contains(drop) && route.get(route.size() - 1).to().equals(previous),
+                        "keep the only directed drop and prove the entire final flight");
+            } finally {
+                search.close();
+            }
+            require(cache.stats().transientEntries() == 0, "a failed stair bearing leaves no reservations");
         }
     }
 

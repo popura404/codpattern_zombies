@@ -8,9 +8,11 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.ai.control.MoveControl;
 import net.minecraft.world.entity.ai.goal.*;
 import net.minecraft.world.entity.animal.Wolf;
 import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.level.pathfinder.BlockPathTypes;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
 import java.util.*;
@@ -82,7 +84,8 @@ public final class LayeredNavigationRuntime {
         return new ZombiesGroundNavigationService.ProgressSnapshot(c.progress.lastRoute(), c.progress.lastCombat(),
                 grace, c.failures, c.progress.planningWaitUntil(waiting),
                 c.validationWaiting ? "VALIDATION" : c.result.reason().name(),
-                !waiting && c.result.status() == PlanningResult.Status.UNREACHABLE);
+                !waiting && c.result.status() == PlanningResult.Status.UNREACHABLE,
+                c.state.heldTicks(targetId, c.progress.lastRoute()));
     }
     public void trackSpawn(Mob mob, ZombiesGroundSpawnPolicy policy, String spawnId) {
         Controller c = controllers.get(mob.getUUID());
@@ -197,6 +200,9 @@ public final class LayeredNavigationRuntime {
 
     private final class Controller extends Goal {
         private static final double CORNER_TOLERANCE = .15;
+        private static final double ALIGNMENT_TOLERANCE = .065;
+        private static final int ALIGNMENT_RETRY_TICKS = 4;
+        private static final double PASSAGE_TOLERANCE = .45;
         private final PathfinderMob mob;
         private final RouteExecutionState state = new RouteExecutionState();
         private final PursuitPolicy pursuit = new PursuitPolicy();
@@ -210,12 +216,15 @@ public final class LayeredNavigationRuntime {
         private int failures;
         private boolean specialLast;
         private boolean loopHandled;
-        private long nextCollisionProbe;
+        private long nextCollisionProbe, nextAlignmentProbe;
         private boolean validationWaiting;
         private float previousSwell;
         private ZombiesGroundSpawnPolicy spawnPolicy;
         private String spawnId;
         private Path nativePath;
+        // A full jump followed by a landing back on the same flat path can be
+        // caused by the top of a thin obstacle beside the feet.
+        private double flatJumpY = Double.NaN;
         private int nativeNode;
         private double nativeNodeDistance;
         private Vec3 nativeOrigin;
@@ -325,7 +334,11 @@ public final class LayeredNavigationRuntime {
                         mob.getUUID(), target == null ? null : target.getUUID(), mob.position(), describe(mob));
         }
         private void sampleNativeRoute(long now, Path path) {
-            if (path == null || path.isDone()) { nativePath = null; return; }
+            if (path == null || path.isDone()) {
+                nativePath = null;
+                flatJumpY = Double.NaN;
+                return;
+            }
             int index = path.getNextNodeIndex();
             Vec3 next = path.getNextEntityPos(mob);
             double distance = mob.position().distanceToSqr(next);
@@ -349,6 +362,13 @@ public final class LayeredNavigationRuntime {
                 progress.advance(now, nativeEdgeKey, projection,
                         mob.getX(), mob.getY(), mob.getZ());
             }
+            if (path != nativePath || next.y != nativeOrigin.y || (mob.onGround() && mob.getY() != next.y))
+                flatJumpY = Double.NaN;
+            else if (!mob.onGround() && mob.getY() - next.y > .9 && mob.getDeltaMovement().y > 0
+                    && !mob.horizontalCollision && mob.hurtTime == 0 && path.canReach()
+                    && path.getNextNode().type == BlockPathTypes.WALKABLE
+                    && mob.getMoveControl().getClass() == MoveControl.class)
+                flatJumpY = next.y;
             nativePath = path; nativeNode = index; nativeNodeDistance = distance;
         }
         private void sampleRoute(long now) {
@@ -399,6 +419,8 @@ public final class LayeredNavigationRuntime {
         private boolean needsController(long now, LivingEntity target) {
             if (state.needsRecovery(now, progress.lastRoute(), progress.lastCombat(), progress.loopDetected())
                     || pursuit.needsDetour(now, target.getUUID())) return true;
+            if (mob.getY() == flatJumpY && nativePath != null && nativePath == mob.getNavigation().getPath()
+                    && !nativePath.isDone() && nativePath.getNextNode().y == flatJumpY) return true;
             // A route can finish while vanilla owns MOVE. Partial paths underneath
             // the player must not hide that result behind fresh movement credit.
             if (planner.approachStatus(mob.getUUID()) == NavigationPlanner.ApproachStatus.ORDINARY) return false;
@@ -513,6 +535,33 @@ public final class LayeredNavigationRuntime {
             if (planner.validator().isStanding(mob, edge.to(), profile, state.arrivalTolerance)) {
                 arrive(edge.to(), now, state.arrivalTolerance); return;
             }
+            // A push can put a mob inside the next narrow lane while the
+            // alignment point is now behind it. Never award progress for the push.
+            if (mob.onGround() && PassagePolicy.pastOpening(edge, state.nextEdge(), mob.position())) {
+                checkHandoff(edge.to(), now, PassagePolicy.REJOIN_RADIUS, true);
+                return;
+            }
+            // A correction can align the body with the opening before reaching
+            // its exact midpoint. Retry the live turn after steering, at most
+            // once per interval. A blocked turn still needs the correction.
+            if (now >= nextAlignmentProbe && state.phase == RouteExecutionState.Phase.PRECISE
+                    && state.arrivalTolerance == ALIGNMENT_TOLERANCE && PassagePolicy.preciseExit(edge, state.nextEdge())
+                    && planner.validator().isStanding(mob, edge.to(), profile, PASSAGE_TOLERANCE)
+                    && PassagePolicy.linedUp(state.nextEdge(), mob.position(), ALIGNMENT_TOLERANCE)) {
+                // Keep requesting this handoff until its budgeted check finishes.
+                // Otherwise the old approach cancels it on the very next tick.
+                state.arrivalTolerance = PASSAGE_TOLERANCE;
+                arrive(edge.to(), now, PASSAGE_TOLERANCE);
+                return;
+            }
+            // Only interior centres eligible for a through proof can be bypassed.
+            // A failed through proof tightens the tolerance, preventing a retry loop.
+            if (state.arrivalTolerance == PASSAGE_TOLERANCE && mob.onGround()
+                    && PursuitPolicy.longApproach(state.plan.edges().size())
+                    && PassagePolicy.pastMerge(edge, state.nextEdge(), mob.position())) {
+                checkHandoff(edge.to(), now, PassagePolicy.REJOIN_RADIUS, true);
+                return;
+            }
             // A native jump can land on the first half of the next stair.
             // Validate the actual support there instead of jumping back downhill.
             if (state.commandStarted && mob.onGround() && edge.action() == TraversalEdge.Action.STEP
@@ -546,13 +595,13 @@ public final class LayeredNavigationRuntime {
         }
         private void moveOnClearEdge(long now, TraversalEdge edge, LivingEntity target) {
             if (needsSpacing(now, edge, target)) {
-                // Only a live, recently moving peer can cause a yield. Holding
-                // here neither advances the route nor renews the peer's clock.
+                // Holding here neither advances the route nor renews a peer's clock.
                 hold();
+                state.recordHold(now, target.getUUID(), progress.lastRoute());
                 state.path = null;
                 return;
             }
-            if (state.leaveQueue() && planner.recheckAfterQueue(mob)) {
+            if (state.resumeAfterQueue() && planner.recheckAfterQueue(mob)) {
                 hold(); validationWaiting = true; progress.waiting(now); return;
             }
             beginCommand(now);
@@ -567,36 +616,64 @@ public final class LayeredNavigationRuntime {
                 case PRECISE_MOVE -> {
                     state.phase = RouteExecutionState.Phase.PRECISE;
                     NativeNavigationGuard.controlledMove(context, mob);
-                    move(edge.to().feet());
+                    NativeSegment.steerPrecise(mob, edge);
                 }
                 case NATIVE_INTERACTION -> follow(edge);
                 default -> { }
             }
         }
         private boolean needsSpacing(long now, TraversalEdge edge, LivingEntity target) {
-            // Long approaches funnel a group into a single line. On short
-            // approaches leave adjacent lanes available for vanilla crowd flow.
-            if (controllers.size() < 2 || !PursuitPolicy.longApproach(state.plan.edges().size())
-                    || target == null || !mob.onGround() || mob.distanceToSqr(target) <= 16
+            // A narrow exit can funnel even a short approach into a single line.
+            if (controllers.size() < 2 || target == null || !mob.onGround() || mob.distanceToSqr(target) <= 16
                     || edge.action() == TraversalEdge.Action.NATIVE_INTERACTION) return false;
+            boolean longRoute = PursuitPolicy.longApproach(state.plan.edges().size());
+            int entrance = longRoute ? -1 : PassagePolicy.firstPassageStep(state);
+            if (!longRoute && entrance < 0) return false;
             // After a long wait, drop the extra flat spacing. A peer still
             // needs room to turn out of a shared entrance.
             boolean merging = state.takeMergeTurn(now, target.getUUID(), progress.lastRoute());
-            boolean level = PursuitPolicy.levelApproach(edge);
+            boolean level = PassagePolicy.levelApproach(edge);
             TraversalEdge exit = state.nextEdge();
             Vec3 feet = mob.position();
+            boolean occupied = false;
             for (Controller peer : controllers.values()) {
-                if (peer == this || !PursuitPolicy.nearby(feet, peer.mob.position())) continue;
+                if (peer == this || !PassagePolicy.nearby(feet, peer.mob.position())) continue;
                 TraversalEdge ahead = peer.state.edge();
                 if (ahead == null || peer.mob.getTarget() != target || !peer.mob.isAlive()) continue;
-                boolean following = (!merging || !level) && PursuitPolicy.followingTooClosely(
-                        feet, edge, peer.mob.position(), ahead, (mob.getBbWidth() + peer.mob.getBbWidth()) * .5, merging);
-                if (!following && !PursuitPolicy.clearingEntrance(edge, exit, feet, ahead, peer.state.nextEdge(),
-                        peer.mob.position(), peer.mob.getId() < mob.getId())) continue;
-                if (peer.state.plan.targetId().equals(target.getUUID()) && context.owns(peer.mob)
-                        && state.yieldTo(now, target.getUUID(), peer.state, peer.progress.lastRoute())) return true;
+                Vec3 other = peer.mob.position();
+                double radius = (mob.getBbWidth() + peer.mob.getBbWidth()) * .5;
+                boolean following = (!merging || !level)
+                        && PassagePolicy.followingTooClosely(feet, edge, other, ahead, radius, merging);
+                if (!following && entrance >= 0)
+                    following = PassagePolicy.clearingLane(state, entrance, feet, peer.state, other, radius);
+                if (!PassagePolicy.waitForPeer(edge, exit, feet, ahead, peer.state.nextEdge(),
+                        other, peer.mob.getId() < mob.getId(), following)) continue;
+                if (!peer.state.plan.targetId().equals(target.getUUID()) || !context.owns(peer.mob)) continue;
+                if (state.yieldTo(now, target.getUUID(), peer.state, peer.progress.lastRoute())) return true;
+                if (PassagePolicy.sameOpening(edge, exit, ahead, peer.state.nextEdge())) {
+                    // Still let the closer body line up. A stopped peer grants
+                    // neither route progress nor extra time before recycling.
+                    // A second peer may still have recent movement evidence.
+                    occupied = true;
+                }
             }
-            return false;
+            if (occupied) {
+                state.waitForSpace();
+                if (PassagePolicy.preciseExit(edge, exit)) observeTraffic(now, target, exit);
+            }
+            return occupied;
+        }
+
+        private void observeTraffic(long now, LivingEntity target, TraversalEdge exit) {
+            // The immediate neighbour may be replanning or have no progress
+            // of its own. A mob just through the same opening can confirm
+            // the flow, but cannot create a wait or supply a borrowed clock.
+            for (Controller peer : controllers.values()) {
+                if (peer == this || peer.mob.getTarget() != target || !peer.mob.isAlive()
+                        || !PassagePolicy.clearedOpening(exit, peer.state, peer.mob.position())
+                        || !target.getUUID().equals(peer.state.plan.targetId()) || !context.owns(peer.mob)) continue;
+                if (state.waitForTraffic(now, target.getUUID(), peer.progress.lastRoute())) return;
+            }
         }
         private void follow(TraversalEdge edge) {
             NativeNavigationGuard.follow(context, mob);
@@ -795,6 +872,9 @@ public final class LayeredNavigationRuntime {
             }
         }
         private void arrive(SurfaceNode destination, long now, double tolerance) {
+            checkHandoff(destination, now, tolerance, false);
+        }
+        private void checkHandoff(SurfaceNode destination, long now, double tolerance, boolean rejoining) {
             hold();
             TraversalEdge onward = state.nextEdge();
             // Use the same rule as startEdge. In particular a short precise
@@ -802,22 +882,31 @@ public final class LayeredNavigationRuntime {
             // walk is still obstructed by the inside corner of a stair.
             boolean passage = onward != null && destination.equals(onward.from())
                     && canPassOffCentre(state.edge(), onward);
+            boolean precise = passage && onward.action() == TraversalEdge.Action.PRECISE_MOVE;
+            double correction = precise ? ALIGNMENT_TOLERANCE : CORNER_TOLERANCE;
             TraversalValidator.Verdict verdict = passage
                     ? planner.requestValidation(mob, onward, profile, tolerance)
                     : planner.requestArrivalValidation(mob, destination, profile, tolerance);
             if (verdict == TraversalValidator.Verdict.CLEAR) {
                 // A through proof is already the next edge's live validation.
                 if (!passage) planner.cancelValidation(mob.getUUID());
-                complete(now);
+                if (rejoining) {
+                    // Adopt the next edge as at plan entry. Missing the waypoint
+                    // is neither an arrival nor proof of route or portal progress.
+                    progress.beginRoute(mob.getX(), mob.getY(), mob.getZ());
+                    state.edgeIndex++;
+                    startEdge(now);
+                } else complete(now);
                 if (onward == null || state.phase == RouteExecutionState.Phase.NATIVE) return;
                 if (passage) moveOnClearEdge(now, onward, mob.getTarget());
                 else planner.requestValidation(mob, onward, profile);
             }
-            else if (passage && verdict == TraversalValidator.Verdict.BLOCKED && tolerance > CORNER_TOLERANCE
-                    && mob.position().distanceToSqr(destination.feet()) > CORNER_TOLERANCE * CORNER_TOLERANCE) {
+            else if (passage && !(precise && rejoining) && verdict == TraversalValidator.Verdict.BLOCKED
+                    && tolerance > correction && mob.position().distanceToSqr(destination.feet()) > correction * correction) {
                 // A turn made from the near side of the cell may clip an inside
                 // corner. Finish the original, proved centre before retrying.
-                state.arrivalTolerance = CORNER_TOLERANCE;
+                state.arrivalTolerance = correction;
+                if (precise) nextAlignmentProbe = now + ALIGNMENT_RETRY_TICKS;
                 planner.cancelValidation(mob.getUUID());
                 state.path = null;
             }
@@ -826,6 +915,7 @@ public final class LayeredNavigationRuntime {
             else { validationWaiting = true; progress.waiting(now); }
         }
         private void startEdge(long now) {
+            nextAlignmentProbe = 0;
             state.leaveQueue();
             state.edgeStarted = now; state.commandStarted = false; state.path = null; state.previousY = mob.getY();
             state.dropProofRevision = Long.MIN_VALUE;
@@ -833,7 +923,7 @@ public final class LayeredNavigationRuntime {
             state.furthestCommandProjection = 0; state.lastCommandMotion = now;
             state.edgeKey = state.edge() == null ? null : key(state.edge());
             state.arrivalTolerance = controllers.size() > 1 && state.edge() != null
-                    && state.nextEdge() != null && canPassOffCentre(state.edge(), state.nextEdge()) ? .45 : .22;
+                    && state.nextEdge() != null && canPassOffCentre(state.edge(), state.nextEdge()) ? PASSAGE_TOLERANCE : .22;
             state.phase = state.edge() != null && state.edge().action() == TraversalEdge.Action.DROP
                     ? RouteExecutionState.Phase.APPROACH : RouteExecutionState.Phase.FOLLOW;
             if (state.plan != null) planner.cache().pin(mob.getUUID(), state.plan.edges(), state.edgeIndex);
@@ -863,9 +953,11 @@ public final class LayeredNavigationRuntime {
             boolean continuing = result.status() != PlanningResult.Status.UNREACHABLE && eligible(mob, destination);
             boolean repair = continuing && planner.prepareRepair(mob, state.plan, state.edgeIndex,
                     destination.getUUID(), destination.position(), profile);
-            // A wall can change hundreds of ticks after MOVE was acquired.
-            // Only actual motion can defer a native retry during a repair.
-            if (repair) state.controlledSince = Math.max(state.controlledSince, progress.lastRoute());
+            // On a long route MOVE may have been acquired hundreds of ticks
+            // before a nudge spoiled a narrow turn. Only recent progress can
+            // defer the next native retry, even if no repair suffix is left.
+            if (repair || continuing && state.aligningLongRoute())
+                state.controlledSince = Math.max(state.controlledSince, progress.lastRoute());
             clearCachedRoute(continuing ? destination.getUUID() : null);
             if (!repair) planner.cancelRequest(mob.getUUID());
             state.nextRequest = now + delay;
@@ -1007,8 +1099,9 @@ public final class LayeredNavigationRuntime {
         return null;
     }
 
-    /** Only interior block centres. Arrival still proves actual support and the next sweep starts there. */
+    /** The live proof covers both support at the current feet and the sweep into the exit. */
     static boolean canPassOffCentre(TraversalEdge current, TraversalEdge next) {
+        if (PassagePolicy.preciseExit(current, next)) return true;
         if (!current.to().equals(next.from()) || current.action() == TraversalEdge.Action.DROP
                 || current.action() == TraversalEdge.Action.NATIVE_INTERACTION
                 || next.action() != TraversalEdge.Action.WALK && next.action() != TraversalEdge.Action.STEP) return false;

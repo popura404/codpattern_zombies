@@ -161,8 +161,10 @@ public final class OrdinaryBlockClassifier {
         ModList mods = ModList.get();
         if (mods == null) return false;
         var container = mods.getModContainerById("yuushya");
-        if (container.isEmpty()
-                || !container.get().getModInfo().getVersion().toString().equals("2.2.3")) return false;
+        if (container.isEmpty()) return false;
+        // These releases share the factory's state-only collision and fluid overrides.
+        String version = container.get().getModInfo().getVersion().toString();
+        if (!version.equals("2.2.3") && !version.equals("2.3.0")) return false;
         Object mod = container.get().getMod();
         // An equal class name from another jar is not the reviewed Yuushya implementation.
         return mod != null && type.getClassLoader() == mod.getClass().getClassLoader()
@@ -173,7 +175,7 @@ public final class OrdinaryBlockClassifier {
         Class<?> declaring = actual.getDeclaringClass();
         if (!declaring.getName().equals(YUUSHYA_FACTORY + "BlockWithClassType")
                 || !sameCodeSource(type, declaring)) return false;
-        // In the reviewed 2.2.3 factory, only these two four-argument shape methods and the
+        // In the reviewed factories, only these two four-argument shape methods and the
         // state-only fluid method may differ. Path/contact/movement methods keep every guard.
         Class<?>[] parameters = ordinary.getParameterTypes();
         return ordinary.getReturnType() == VoxelShape.class && parameters.length == 4

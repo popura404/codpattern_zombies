@@ -100,8 +100,13 @@ public final class ZombiesNavigationPassageGameTests {
                         == TraversalValidator.Verdict.CLEAR, "the old standing-only check would pass");
                 helper.assertTrue(validator.advanceValidation(turn, 256, Long.MAX_VALUE).verdict()
                         == TraversalValidator.Verdict.BLOCKED, "the turn from the edge of the cell must be rejected");
+                helper.assertFalse(turn.blockedDestination(), "a bad angle does not invalidate the planned landing");
                 helper.assertTrue(validator.advanceValidation(recover, 256, Long.MAX_VALUE).verdict()
                         == TraversalValidator.Verdict.CLEAR, "moving to the centre must remain possible");
+                helper.assertTrue(validator.canResume(recover), "an unchanged precise start retains its proof");
+                mob.setPos(actual.add(.04, 0, 0));
+                helper.assertTrue(validator.sameDeparture(recover) && !validator.canResume(recover),
+                        "a small push during a narrow turn must be checked again");
             }
             mob.setPos(centre);
             mob.setOnGround(true);
@@ -114,6 +119,54 @@ public final class ZombiesNavigationPassageGameTests {
         }
         helper.assertTrue(cache.stats().transientEntries() == 0, "local corner proofs must be released");
         helper.succeed();
+    }
+
+    @GameTest(setupTicks = 20, template = "zombies_navigation", batch = "navigation_merge", timeoutTicks = 40)
+    public static void aPushPastALaneMergeStillNeedsSupportAndAClearExit(GameTestHelper helper) {
+        for (int x = 7; x <= 10; x++) for (int z = 7; z <= 10; z++)
+            helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+        Mob mob = EntityType.ZOMBIE.create(helper.getLevel());
+        helper.assertTrue(mob != null, "real body required");
+        var context = new NavigationContext(RoomId.of("zombies", "merge-" + UUID.randomUUID()),
+                helper.getLevel(), new AABB(helper.absoluteVec(Vec3.ZERO), helper.absoluteVec(new Vec3(20, 8, 20))),
+                List::of, candidate -> candidate == mob, UUID.randomUUID());
+        var cache = new NavigationGraphCache();
+        var validator = new TraversalValidator(context, cache);
+        Vec3 centre = helper.absoluteVec(Vec3.atBottomCenterOf(FLOOR.above()));
+        TraversalEdge entry = step(cache, centre.add(-1, 0, 0));
+        Vec3 end = centre.add(1, 0, 1);
+        var destination = new SurfaceNode(end, cache.version(NavigationGraphCache.TileKey.at(end)));
+        var versions = new HashMap<NavigationGraphCache.TileKey, Long>();
+        versions.put(entry.to().tile(), entry.to().version());
+        versions.put(destination.tile(), destination.version());
+        var exit = new TraversalEdge(entry.to(), destination, TraversalEdge.Action.WALK,
+                List.of(centre, end), centre.distanceTo(end), versions);
+        try {
+            mob.setPos(centre.add(.80, 0, -.20));
+            mob.setOnGround(true);
+            helper.assertTrue(!validator.isStanding(mob, entry.to(), MovementProfile.from(mob), .45)
+                    && PassagePolicy.pastMerge(entry, exit, mob.position()), "outside arrival radius but inside the exit lane");
+            helper.assertTrue(checkMerge(validator, mob, exit) == TraversalValidator.Verdict.CLEAR,
+                    "the pushed mob can continue along this walk");
+            helper.setBlock(WALL.south(), Blocks.STONE);
+            helper.assertTrue(checkMerge(validator, mob, exit) == TraversalValidator.Verdict.BLOCKED,
+                    "an obstructed exit must prevent rejoining");
+            helper.setBlock(WALL.south(), Blocks.AIR);
+            for (int x = 8; x <= 10; x++) for (int z = 7; z <= 8; z++)
+                helper.setBlock(new BlockPos(x, 0, z), Blocks.AIR);
+            helper.assertTrue(checkMerge(validator, mob, exit) == TraversalValidator.Verdict.BLOCKED,
+                    "an onGround flag cannot replace support under the displaced body");
+        } finally {
+            mob.discard();
+        }
+        helper.assertTrue(cache.stats().transientEntries() == 0, "merge proofs must be released");
+        helper.succeed();
+    }
+
+    private static TraversalValidator.Verdict checkMerge(TraversalValidator validator, Mob mob, TraversalEdge exit) {
+        try (var check = validator.beginPassage(mob, exit, MovementProfile.from(mob), PassagePolicy.REJOIN_RADIUS)) {
+            return validator.advanceValidation(check, 256, Long.MAX_VALUE).verdict();
+        }
     }
 
     @GameTest(setupTicks = 20, template = "zombies_navigation", batch = "navigation_diagonal", timeoutTicks = 40)
@@ -293,6 +346,7 @@ public final class ZombiesNavigationPassageGameTests {
                         }
                         case WALL -> {
                             helper.assertTrue(verdict == TraversalValidator.Verdict.BLOCKED, "blocked exit returned " + verdict);
+                            helper.assertTrue(planner.cache().valid(edge), "testing a hypothetical exit must not evict terrain");
                             edge = exit(planner.cache(), start, true);
                             stage = Stage.STEP;
                         }

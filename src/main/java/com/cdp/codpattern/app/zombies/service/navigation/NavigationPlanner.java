@@ -106,8 +106,21 @@ public final class NavigationPlanner implements AutoCloseable {
         if (existing != null && !existing.arrival && existing.edge.equals(edge) && existing.profile.equals(profile)
                 && (departureTolerance == 0 || existing.arrivalTolerance == departureTolerance
                     && validator.arrivalSnapshotApplies(existing.cursor))
-                && !(existing.done && existing.verdict == TraversalValidator.Verdict.UNKNOWN))
-            return existing.currentVerdict();
+                && !(existing.done && existing.verdict == TraversalValidator.Verdict.UNKNOWN)) {
+            var verdict = existing.currentVerdict();
+            if (verdict == TraversalValidator.Verdict.BLOCKED && existing.cursor.blockedDestination()) {
+                // A hypothetical sweep into a wall is just blocked. Only a
+                // previously planned endpoint is evidence of a terrain change.
+                RoutePlan route = result(mob.getUUID()).plan();
+                if (route == null || !route.edges().contains(edge) || !cache.valid(edge)) return verdict;
+                // A state can change without a placement event, e.g. rotating furniture.
+                // Retire the stale local graph before retrying, including its route hints.
+                invalidate(TraversalValidator.bodyAt(profile, edge.to().feet()).expandTowards(0, -.01, 0),
+                        "blocked-destination");
+                return TraversalValidator.Verdict.STALE;
+            }
+            return verdict;
+        }
         cancelValidation(mob.getUUID());
         ValidationJob job = new ValidationJob(mob, edge, profile, departureTolerance);
         validations.put(mob.getUUID(), job); scheduler.submit(context.lifecycleId(), job.queueId, job);
@@ -117,7 +130,7 @@ public final class NavigationPlanner implements AutoCloseable {
      * a waiting body outside that sweep, requiring a fresh departure. */
     boolean recheckAfterQueue(Mob mob) {
         ValidationJob proof = validations.get(mob.getUUID());
-        if (proof == null || proof.arrival || validator.sameDeparture(proof.cursor)) return false;
+        if (proof == null || proof.arrival || validator.canResume(proof.cursor)) return false;
         cancelValidation(mob.getUUID());
         requestValidation(mob, proof.edge, proof.profile);
         return true;
@@ -220,6 +233,7 @@ public final class NavigationPlanner implements AutoCloseable {
                 ? ApproachStatus.DRIFTING_ON_FLOOR : ApproachStatus.ORDINARY;
     }
 
+    private enum ConnectionKind { GOAL, COARSE_FALLBACK, DETAILED_FALLBACK }
     private enum TargetMode {
         EXACT, PURSUIT;
 
@@ -455,10 +469,14 @@ public final class NavigationPlanner implements AutoCloseable {
          * no dependency on a particular mob finishing, and no progress credit.
          */
         private boolean waitForScout(long tick) {
-            if (scoutOrigin != null || mode != TargetMode.PURSUIT || repair != null
-                    || PursuitSearchOrder.mode(mob.position(), target) == PursuitSearchOrder.Mode.LOCAL)
-                return false;
-            if (scoutTicket == 0) scoutTicket = ++nextScoutTicket;
+            if (scoutOrigin != null || mode != TargetMode.PURSUIT || repair != null) return false;
+            if (scoutTicket == 0) {
+                // Keep small local searches independent. Once a wave starts
+                // queueing, the last few jobs must retain their original turns.
+                if (PursuitSearchOrder.mode(mob.position(), target) == PursuitSearchOrder.Mode.LOCAL
+                        && !hasWaitingGroup(mob.position())) return false;
+                scoutTicket = ++nextScoutTicket;
+            }
             int ahead = 0;
             boolean exploring = false;
             for (Job other : jobs.values()) {
@@ -488,15 +506,15 @@ public final class NavigationPlanner implements AutoCloseable {
             return true;
         }
 
-        // Check at the landing, not when the first mob starts looking. The
-        // rest of the wave may still be following partial native paths then.
-        private boolean hasWaitingGroup() {
+        // Check again at a landing. The trailing wave may have been
+        // following partial native paths when the first search started.
+        private boolean hasWaitingGroup(Vec3 origin) {
             if (jobs.size() <= MAX_GUIDED_SEARCHES) return false;
             int peers = 0;
             for (Job other : jobs.values()) {
                 if (other == this || other.mode != TargetMode.PURSUIT || !other.activated
                         || !targetId.equals(other.targetId) || other.result().status() != PlanningResult.Status.PENDING
-                        || !RouteHints.nearby(startNode.feet(), other.mob.position())) continue;
+                        || !RouteHints.nearby(origin, other.mob.position())) continue;
                 if (++peers >= MAX_GUIDED_SEARCHES) return true;
             }
             return false;
@@ -507,7 +525,8 @@ public final class NavigationPlanner implements AutoCloseable {
             scoutTicket = 0;
         }
 
-        private NeighborScan connection(SurfaceNode node, Vec3 to, boolean terminal) {
+        private NeighborScan connection(SurfaceNode node, Vec3 to, ConnectionKind kind) {
+            boolean terminal = kind == ConnectionKind.GOAL;
             var cursor = terminal ? validator.beginConnection(mob, node, to, profile)
                     : validator.beginSuggestedStep(mob, node, to, profile);
             return new NeighborScan() {
@@ -523,10 +542,10 @@ public final class NavigationPlanner implements AutoCloseable {
                     // The passage may narrow or the body may be different. Look for a
                     // usable exit here before resuming the distant open frontier.
                     cursor.close();
-                    // A failed step in a previously walked route can be a
-                    // narrow turn. Check its detailed exits here before a
-                    // wider search spends its budget on the surrounding floor.
-                    fallback = search.guide != null ? validator.beginNeighbours(mob, node, profile, node.version())
+                    // A guide or a straight corridor may lead to a narrow turn.
+                    // Try the detailed exits here before widening the search.
+                    fallback = kind == ConnectionKind.DETAILED_FALLBACK
+                            ? validator.beginNeighbours(mob, node, profile, node.version())
                             : validator.beginCoarseNeighbours(mob, node, profile, node.version());
                     return new TraversalValidator.NeighborBatch(List.of(), TraversalValidator.ScanStatus.PENDING,
                             batch.workUsed());
@@ -608,12 +627,20 @@ public final class NavigationPlanner implements AutoCloseable {
                 search = new Search(startNode, destination.feet(), targetId, profile, cache, new NeighborSource() {
                     @Override public NeighborScan open(SurfaceNode node) {
                         Vec3 next = search.suggestion(node);
-                        if (next != null && context.contains(next)) return connection(node, next, false);
+                        if (next != null && context.contains(next))
+                            return connection(node, next, search.guide != null
+                                    ? ConnectionKind.DETAILED_FALLBACK : ConnectionKind.COARSE_FALLBACK);
                         // A diagonal step or an interaction can be too long
                         // for a short probe. The same local fallback applies.
                         if (search.guide != null && search.guide.contains(node.feet())) return openDetailed(node);
-                        return preferCoarse ? adapt(validator.beginCoarseNeighbours(mob, node, profile, node.version()))
-                                : openDetailed(node);
+                        if (pursuing && approach == PursuitSearchOrder.Mode.LOCAL) {
+                            Vec3 straight = PursuitSearchOrder.alongCorridor(node.feet(), search.target, search.guide != null);
+                            if (straight != null && context.contains(straight))
+                                return connection(node, straight, ConnectionKind.DETAILED_FALLBACK);
+                        }
+                        if (preferCoarse || search.prefersStairCentres(node))
+                            return adapt(validator.beginCoarseNeighbours(mob, node, profile, node.version()));
+                        return openDetailed(node);
                     }
                     @Override public NeighborScan openDetailed(SurfaceNode node) {
                         return adapt(validator.beginNeighbours(mob, node, profile, node.version()));
@@ -637,15 +664,15 @@ public final class NavigationPlanner implements AutoCloseable {
                         searchRecords++; return true;
                     }
                     @Override public void release(int count) { searchRecords -= count; }
-                }, edge -> allowed(mob.getUUID(), edge), node -> connection(node, search.target(), true));
+                }, edge -> allowed(mob.getUUID(), edge), node -> connection(node, search.target(), ConnectionKind.GOAL));
                 search.generation = ++nextSearchGeneration;
-                boolean coordinated = pursuing && approach != PursuitSearchOrder.Mode.LOCAL;
+                boolean coordinated = pursuing && (approach != PursuitSearchOrder.Mode.LOCAL || scoutOrigin != null);
                 if (!coordinated) releaseScout();
                 if (pursuing) {
                     var guide = routeHints.find(startNode.feet(), destination.feet(), context.level().getGameTime());
                     if (coordinated || guide != null && guide.segmented())
-                        search.trackApproach(guide, this::hasWaitingGroup);
-                    if (guide == null && approach == PursuitSearchOrder.Mode.MULTI_LEVEL)
+                        search.trackApproach(guide, () -> hasWaitingGroup(startNode.feet()));
+                    if (guide == null && approach.surveysStairs())
                         survey = new StairSurvey(startNode.feet(), destination.feet());
                 }
                 if (repair != null) {
@@ -662,7 +689,7 @@ public final class NavigationPlanner implements AutoCloseable {
                     budget.recordUnit(NavigationScheduler.UnitKind.GEOMETRY, started);
                 }
                 if (!survey.done()) return;
-                search.pursuitOrder.suggestEntrance(survey.entrance());
+                search.suggestStairEntrance(survey.entrance());
                 survey = null;
             }
             search.advance(budget);
@@ -1007,10 +1034,21 @@ public final class NavigationPlanner implements AutoCloseable {
             // Publish only independent discoveries. A follower's local detour
             // must not become the next follower's preferred route.
             scout = guide == null;
-            if (scout && PursuitSearchOrder.mode(start.feet(), heuristicAnchor).longRange()) {
+            this.waitingGroup = waitingGroup;
+            if (scout && PursuitSearchOrder.mode(start.feet(), heuristicAnchor).longRange())
                 pursuitOrder = new PursuitSearchOrder(start.feet(), heuristicAnchor);
-                this.waitingGroup = waitingGroup;
-            }
+        }
+
+        // A short descent keeps its regular search unless a nearby stair was
+        // actually observed. The bearing only orders verified neighbours.
+        void suggestStairEntrance(Vec3 entrance) {
+            if (!scout || entrance == null) return;
+            if (pursuitOrder == null) pursuitOrder = new PursuitSearchOrder(start.feet(), heuristicAnchor);
+            pursuitOrder.suggestEntrance(entrance);
+        }
+
+        private boolean prefersStairCentres(SurfaceNode node) {
+            return pursuitOrder != null && pursuitOrder.prefersStairCentres(node.feet());
         }
 
         private boolean shouldHandoff(TraversalEdge incoming) {

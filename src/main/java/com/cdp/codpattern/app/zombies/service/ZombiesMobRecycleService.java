@@ -152,7 +152,8 @@ public final class ZombiesMobRecycleService {
                 gameTime,
                 progress.lastProgressGameTime(),
                 progress.lastEngagementGameTime(),
-                progress.actionGraceUntilGameTime());
+                progress.actionGraceUntilGameTime(),
+                progress.geometricFailure() ? 0 : progress.passageWaitTicks());
         // Re-evaluate each expired scan. Never extend the stall clock or excuse a
         // missing target, a disconnected route, or a mob merely near the player.
         if (stuckTimedOut && !progress.geometricFailure() && ZombiesGroundNavigationService.waitingForMelee(mob))
@@ -170,12 +171,17 @@ public final class ZombiesMobRecycleService {
 
         boolean timedOut(long gameTime, long lastProgressGameTime, long lastEngagementGameTime,
                 long actionGraceUntilGameTime) {
-            if (gameTime < actionGraceUntilGameTime) {
-                return false;
-            }
-            long lastUsefulActivity = Math.max(startedGameTime,
-                    Math.max(lastProgressGameTime, lastEngagementGameTime));
-            return gameTime - lastUsefulActivity >= STUCK_RECYCLE_TICKS;
+            return timedOut(gameTime, lastProgressGameTime, lastEngagementGameTime, actionGraceUntilGameTime, 0);
+        }
+
+        boolean timedOut(long gameTime, long lastProgressGameTime, long lastEngagementGameTime,
+                         long actionGraceUntilGameTime, long passageWaitTicks) {
+            if (gameTime < actionGraceUntilGameTime || gameTime - startedGameTime < STUCK_RECYCLE_TICKS) return false;
+            // A mob instructed to yield cannot use that tick to advance. Deduct
+            // only recorded waits, at most one stall window per real advance.
+            // Count from actual movement so a late first scan never pays twice.
+            long held = Math.max(0L, Math.min(STUCK_RECYCLE_TICKS, passageWaitTicks));
+            return gameTime - Math.max(lastProgressGameTime, lastEngagementGameTime) - held >= STUCK_RECYCLE_TICKS;
         }
     }
 

@@ -15,6 +15,8 @@ public final class CollisionSweepCompatTest {
     public static void main(String[] args) {
         stairWidthOnlyCountsSupportAtTheLandingHeight();
         liveBoundsContainEveryMovementPhase();
+        fractionalSamplesRetainTangentsAndMargins();
+        onlySolidCubesCanPruneAColumn();
         for (BlockPos pos : List.of(BlockPos.ZERO, new BlockPos(8, 22, -273), new BlockPos(-29_999_999, -64, -16))) {
             for (var shape : List.of(Shapes.empty(), Shapes.block(), Shapes.box(0, 0, 0, 1, .5, 1),
                     Shapes.or(Shapes.box(0, 0, 0, 1, .5, 1), Shapes.box(.5, .5, 0, 1, 1, 1)))) {
@@ -43,6 +45,54 @@ public final class CollisionSweepCompatTest {
             compare(start, end, box);
         }
         System.out.println("CollisionSweepCompatTest: " + checks + " checks passed");
+    }
+
+    private static void fractionalSamplesRetainTangentsAndMargins() {
+        var profile = new MovementProfile(.6, 1.95, 1.25, false, true, true, "strip");
+        for (int cell : new int[]{0, -17, 29_999_990, -29_999_990}) {
+            var points = new java.util.LinkedHashSet<Double>();
+            TraversalColumns.sample(points, cell + .75, cell + 1, .3, cell, true);
+            double tangent = cell + .75 - .3 - TraversalMath.EPSILON;
+            if (!points.contains(cell + .375) || !points.contains(tangent))
+                throw new AssertionError("keep both the middle and the tight alternative " + points);
+            var walls = List.of(new AABB(cell + .75, 0, 1, cell + 1, 3, 2));
+            for (double z : new double[]{.5, 1.5}) {
+                AABB middle = TraversalValidator.bodyAt(profile, new Vec3(cell + .375, 0, z));
+                AABB touching = TraversalValidator.bodyAt(profile, new Vec3(tangent, 0, z));
+                if (TraversalColumns.sideCost(middle, walls) >= TraversalColumns.sideCost(touching, walls))
+                    throw new AssertionError("prefer a margin before and inside a passage");
+                checks++;
+            }
+            points.clear();
+            TraversalColumns.sample(points, cell + .5, cell + 1, .3, cell, true);
+            if (!points.contains((double) cell) || points.contains(cell + .25))
+                throw new AssertionError("use the seam for facing vertical halves " + points);
+            checks++;
+        }
+    }
+
+    private static void onlySolidCubesCanPruneAColumn() {
+        var profile = new MovementProfile(.6, 1.95, 1.25, false, true, true, "columns");
+        for (int y : new int[]{-64, -2, 0, 128}) for (int mask = 0; mask < 16; mask++) {
+            var index = new TraversalColumns(new Vec3(-7.5, y + .75, 15.5), profile);
+            List<AABB> cubes = new java.util.ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                AABB box = new AABB(new BlockPos(-9, y - 1 + i, 16));
+                if ((mask & (1 << i)) != 0) {
+                    index.index(box);
+                    cubes.add(box);
+                } else index.index(box.deflate(0, 0, .25));
+            }
+            if (index.blocked(-9, 16) != (mask == 15) || index.blocked(-8, 15))
+                throw new AssertionError("partial or neighbouring boxes cannot close a column");
+            for (int i = 0; i <= 36; i++) {
+                Vec3 feet = new Vec3(-8.5, y - .25 + i / 16.0, 16.5);
+                AABB body = TraversalValidator.bodyAt(profile, feet).deflate(TraversalMath.EPSILON);
+                if (index.blocked(feet) && cubes.stream().noneMatch(body::intersects))
+                    throw new AssertionError("a valid candidate was pruned " + feet);
+                checks++;
+            }
+        }
     }
 
     private static void liveBoundsContainEveryMovementPhase() {

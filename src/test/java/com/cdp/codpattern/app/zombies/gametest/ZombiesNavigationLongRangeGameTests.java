@@ -357,6 +357,9 @@ public final class ZombiesNavigationLongRangeGameTests {
                           long geometry, long resources, int records, int transientEntries, String reason) { }
 
     private static final class Walker {
+        private static final double STAY_RADIUS = 1.5;
+        private Vec3 stayOrigin, longestStayOrigin;
+        private long staySince, longestStayStart, longestStayTicks;
         final Mob mob;
         final List<Long> landings = new ArrayList<>();
         Vec3 previous;
@@ -365,9 +368,28 @@ public final class ZombiesNavigationLongRangeGameTests {
         double travelled;
         String beforeRecycle;
 
-        Walker(Mob mob) {
+        final ZombiesNavigationLongRangeTown.Crossing crossing;
+
+        Walker(Mob mob, ZombiesNavigationLongRangeTown town) {
+            crossing = town == null ? null : town.new Crossing();
             this.mob = mob;
             previous = mob.position();
+            stayOrigin = longestStayOrigin = previous;
+        }
+
+        // Measure crowd stalls separately from the time spent walking a floor.
+        // A jump or a small push need not clear the current area. Stop at first
+        // arrival so a mob waiting beside the player cannot inflate this value.
+        void observeStay(Vec3 feet, long tick) {
+            if (arrival >= 0) return;
+            if (feet.distanceToSqr(stayOrigin) >= STAY_RADIUS * STAY_RADIUS) {
+                stayOrigin = feet;
+                staySince = tick;
+            } else if (tick - staySince > longestStayTicks) {
+                longestStayTicks = tick - staySince;
+                longestStayStart = staySince;
+                longestStayOrigin = stayOrigin;
+            }
         }
 
         Map<String, Object> observations(Vec3 origin, ZombiesNavigationGameTests.Fixture fixture) {
@@ -379,12 +401,16 @@ public final class ZombiesNavigationLongRangeGameTests {
             result.put("firstMotion", firstMotion);
             result.put("landings", landings);
             result.put("travelled", travelled);
+            result.put("longestStayTicks", longestStayTicks);
+            result.put("longestStayStart", longestStayStart);
+            result.put("longestStayPosition", longestStayOrigin.subtract(origin).toString());
             result.put("lastPosition", mob.position().subtract(origin).toString());
             result.put("playerDistance", mob.distanceTo(fixture.player));
             result.put("arrival", arrival);
             result.put("contact", contact);
             if (returned >= 0) result.put("returned", returned);
             if (crossedBridge >= 0) result.put("crossedBridge", crossedBridge);
+            if (crossing != null) crossing.report(result);
             if (beforeRecycle != null && !mob.isAlive()) result.put("beforeRecycle", beforeRecycle);
             return result;
         }
@@ -393,6 +419,7 @@ public final class ZombiesNavigationLongRangeGameTests {
     private static final class Trial implements Runnable {
         final GameTestHelper helper;
         final Course course;
+        final ZombiesNavigationLongRangeTown town;
         final Vec3 origin;
         final List<ChunkPos> chunks = new ArrayList<>(), tickets = new ArrayList<>();
         final List<Sample> samples = new ArrayList<>();
@@ -417,6 +444,7 @@ public final class ZombiesNavigationLongRangeGameTests {
             this.scenario = scenario;
             this.helper = helper;
             this.course = course;
+            town = ZombiesNavigationLongRangeTown.install(helper, course, count);
             origin = helper.absoluteVec(Vec3.ZERO);
             ChunkPos min = new ChunkPos(helper.absolutePos(BlockPos.ZERO));
             ChunkPos max = new ChunkPos(helper.absolutePos(course.size.offset(-1, -1, -1)));
@@ -454,7 +482,7 @@ public final class ZombiesNavigationLongRangeGameTests {
                     runtime = LayeredNavigationRuntime.of(mobs.get(0));
                     recycler = fixture.createRecycler();
                     for (int i = 0; i < count; i++) {
-                        Walker walker = new Walker(mobs.get(i));
+                        Walker walker = new Walker(mobs.get(i), town);
                         walkers.add(walker);
                         helper.assertTrue(runtime.eligible(walker.mob, fixture.player) && walker.mob.getTarget() == fixture.player,
                                 "room pursuit must acquire the distant player at spawn " + i);
@@ -541,12 +569,14 @@ public final class ZombiesNavigationLongRangeGameTests {
                     "original zombie disappeared in " + scenario);
             Vec3 pos = mob.position();
             Vec3 relative = pos.subtract(origin);
+            if (walker.crossing != null) walker.crossing.observe(helper, mob, relative, tick);
             if (course == Course.GATE && closedAt >= 0 && walker.returned < 0 && relative.x < 7 && relative.z > 15)
                 walker.returned = tick;
             double moved = pos.distanceTo(walker.previous);
             helper.assertTrue(moved < 2, "unexpected displacement " + moved);
             walker.travelled += moved;
             walker.previous = pos;
+            walker.observeStay(pos, tick);
             if (tick % 80 == 0 && tick >= 240) {
                 var status = runtime.progress(mob);
                 if (status != null && helper.getLevel().getGameTime() - status.lastProgressGameTime() >= 240)
@@ -589,6 +619,7 @@ public final class ZombiesNavigationLongRangeGameTests {
                                     && walker.crossedBridge < walker.landings.get(approach + 1),
                             "must walk across the bridge between the two flights");
                 }
+                if (walker.crossing != null) walker.crossing.check(helper, tick);
                 if (walker.arrival < 0) walker.arrival = tick;
                 double reach = mob.getBbWidth() * 2;
                 if (walker.contact < 0 && distance <= reach * reach + player.getBbWidth()) walker.contact = tick;

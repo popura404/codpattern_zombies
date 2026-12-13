@@ -25,12 +25,32 @@ public final class PursuitPolicyCompatTest {
         queueTimeouts();
         ascentOrdering();
         joinOnThisFloorBeforeChangingHeight();
+        followBothFacesOfARidge();
         specialExitsRequireIndividualScans();
         aFinalFlightCanOpenOntoALongHall();
+        earlyHandoffSurvivesTheReturnTrip();
         skipSpentHandoffsWhenJoiningFromTheSide();
         stairSpacing();
         convergingAtOneEntrance();
+        aTurningLeaderCannotYieldBackToItsFollower();
+        rejoiningAFlatLaneAfterAPush();
         passageQueueCannotInventMovement();
+        passageEvidenceDuringAlignment();
+        onlyOrderedWaitsPauseTheStallClock();
+        for (int sign : new int[]{1, -1}) {
+            check(NativeSegment.aimAlong(sign * .875, sign) == sign * .125,
+                    "correct towards a nearby point on the validated lane");
+            check(NativeSegment.aimAlong(sign * 1.25, sign) == sign * .25,
+                    "a push behind the start cannot extend the lane");
+            check(NativeSegment.aimAlong(sign * .0625, sign) == sign * .0625
+                            && NativeSegment.aimAlong(-sign * .25, sign) == -sign * .25,
+                    "finish at the actual end, including after overshoot");
+        }
+        neighbouringLanesAndPushedTurns();
+        approachingTheSamePassage();
+        retryOnLongPassageOnly();
+        localRouteHints();
+        levelCorridorSuggestions();
         System.out.println("PursuitPolicyCompatTest: " + checks + " checks passed");
     }
 
@@ -155,8 +175,28 @@ public final class PursuitPolicyCompatTest {
         check(PursuitSearchOrder.mode(start, start.add(7, 1, 0)) == PursuitSearchOrder.Mode.LOCAL,
                 "a short walk remains a local search");
         var lastFlight = PursuitSearchOrder.mode(start, start.add(22, -10, 9));
-        check(lastFlight == PursuitSearchOrder.Mode.DESCENT && !lastFlight.coarseFirst(),
+        check(lastFlight == PursuitSearchOrder.Mode.DESCENT && lastFlight.surveysStairs() && !lastFlight.coarseFirst(),
                 "the last descent can share hints while retaining its detailed drop scan");
+        var descending = new PursuitSearchOrder(start, start.add(-20, -10, -2));
+        Vec3 stair = start.add(-7, 0, -6), flat = start.add(-10, 0, 0);
+        check(!descending.prefersStairCentres(stair), "ordinary ledges keep their detailed scan");
+        descending.suggestEntrance(stair);
+        check(descending.prefersStairCentres(stair) && descending.prefersStairCentres(stair.add(-5, -4, 0)),
+                "prefer the centre at the lip and partway down observed stairs");
+        check(!descending.prefersStairCentres(start) && !descending.prefersStairCentres(stair.add(-10, -10, 0)),
+                "keep normal scans on the approach and the final landing");
+        int atStair = descending.enqueueBand(stair);
+        check(descending.score(stair, 10, atStair) < descending.score(flat, 10, descending.enqueueBand(flat)),
+                "try the observed last flight before exploring the target projection");
+        check(descending.enqueueBand(stair.add(-1, -1, 0)) < atStair,
+                "continue a proved descent instead of filling the upper floor");
+        check(descending.continuation(step(0, -30, 1, -31)) == null,
+                "a short descent does not force a single step");
+        var end = step(0, -40, 1, -40);
+        check(descending.landingGain(new TraversalEdge(end.from(), end.to(), TraversalEdge.Action.WALK,
+                end.controlPoints(), 1, Map.of())) == 0, "no early handoff on the last flight");
+        check(!PursuitSearchOrder.Mode.ASCENT.surveysStairs() && !PursuitSearchOrder.Mode.HORIZONTAL.surveysStairs()
+                && !PursuitSearchOrder.Mode.LOCAL.surveysStairs(), "do not survey ordinary approaches");
         check(PursuitSearchOrder.mode(start, start.add(10, -3, 0)) == PursuitSearchOrder.Mode.LOCAL,
                 "nearby steps still use ordinary local routing");
         check(PursuitSearchOrder.mode(start, start.add(4, 14, 0)) == PursuitSearchOrder.Mode.ASCENT,
@@ -398,6 +438,33 @@ public final class PursuitPolicyCompatTest {
         }
     }
 
+    private static void earlyHandoffSurvivesTheReturnTrip() {
+        for (int sign : new int[]{-1, 1}) {
+            var hints = new RouteHints();
+            var trail = new RouteHints.Trail(196, true);
+            Vec3 goal = new Vec3(0, sign * 100, 0), step = Vec3.ZERO;
+            for (int i = 1; i <= 196; i++) {
+                Vec3 next = new Vec3(i, sign * Math.max(0, Math.min(i - 175, 20)), 0);
+                trail.append(step, next);
+                step = next;
+            }
+            hints.remember(Vec3.ZERO, trail, goal, 0);
+            Vec3 first = new Vec3(64, 0, 0), second = new Vec3(128, 0, 0);
+            var guide = hints.find(first, goal, 4100);
+            check(guide != null && guide.handoff(second), "the tail can use the first handoff during the return");
+            long expires = 600 + (196 + (long) Math.ceil(step.distanceTo(goal))) * 16;
+            check(hints.find(second, goal, expires) != null && hints.find(first, goal, expires + 1) == null,
+                    "reading an early handoff cannot extend it");
+            var far = new RouteHints.Trail(16, true);
+            for (int i = 0; i < 16; i++) far.append(new Vec3(i, 0, 0), new Vec3(i + 1, 0, 0));
+            Vec3 distant = new Vec3(9999, sign * 100, 0);
+            hints.remember(Vec3.ZERO, far, distant, 0);
+            check(hints.find(Vec3.ZERO, distant, 600 + 1024 * 16) != null
+                    && hints.find(Vec3.ZERO, distant, 600 + 1024 * 16 + 1) == null,
+                    "bounded expiry even for distant goals");
+        }
+    }
+
     private static void aFinalFlightCanOpenOntoALongHall() {
         for (int sign : new int[]{ -1, 1 }) {
             var hints = new RouteHints();
@@ -416,6 +483,25 @@ public final class PursuitPolicyCompatTest {
             var continuation = hints.find(firstEnd, step, 1500);
             check(continuation != null && continuation.handoff(new Vec3(128, sign * 10, 0)),
                     "the next section survives the travel time through the flight");
+        }
+    }
+
+    private static void followBothFacesOfARidge() {
+        for (int sign : new int[]{-1, 1}) {
+            var hints = new RouteHints();
+            var trail = new RouteHints.Trail();
+            Vec3 lip = new Vec3(1, sign * .25, 0), exit = new Vec3(2, 0, 0);
+            Vec3 goal = new Vec3(175, sign * 100, 0);
+            trail.append(Vec3.ZERO, lip);
+            trail.append(lip, exit);
+            trail.append(exit, exit.add(1, 0, 0));
+            hints.remember(Vec3.ZERO, trail, goal, 0);
+            var guide = hints.find(Vec3.ZERO, goal, 1);
+            check(guide != null && exit.equals(guide.next(lip)),
+                    "the back of a ridge is forward along the recorded route");
+            check(guide.prefers(exit, precise(lip, exit)), "prioritize this independently proved connection");
+            check(!guide.prefers(exit, precise(lip.add(0, 0, 1), exit)),
+                    "another approach cannot borrow a reversal along the trail");
         }
     }
 
@@ -465,34 +551,91 @@ public final class PursuitPolicyCompatTest {
         Vec3 feet = low.from().feet();
         var level = step(0, 1, 1, 1);
         for (TraversalEdge.Action action : List.of(TraversalEdge.Action.WALK, TraversalEdge.Action.PRECISE_MOVE)) {
-            check(PursuitPolicy.levelApproach(new TraversalEdge(level.from(), level.to(), action,
+            check(PassagePolicy.levelApproach(new TraversalEdge(level.from(), level.to(), action,
                     level.controlPoints(), 1, Map.of())), "flat corrections also need a turn at the merge");
         }
-        check(!PursuitPolicy.levelApproach(new TraversalEdge(low.from(), low.to(), TraversalEdge.Action.PRECISE_MOVE,
+        check(!PassagePolicy.levelApproach(new TraversalEdge(low.from(), low.to(), TraversalEdge.Action.PRECISE_MOVE,
                 low.controlPoints(), 1, Map.of())), "a height change retains its spacing");
-        check(!PursuitPolicy.levelApproach(low) && !PursuitPolicy.levelApproach(level),
+        check(!PassagePolicy.levelApproach(low) && !PassagePolicy.levelApproach(level),
                 "stairs never waive spacing even with a small step");
-        check(PursuitPolicy.followingTooClosely(feet, low, feet.add(1.3, 2.6, 0), high, .6, false),
+        check(PassagePolicy.followingTooClosely(feet, low, feet.add(1.3, 2.6, 0), high, .6, false),
                 "a jumping leader still needs space on the stairs");
-        check(!PursuitPolicy.followingTooClosely(feet, low, feet.add(-.8, 0, 0), high, .6, false), "the front mob has priority");
-        check(!PursuitPolicy.followingTooClosely(feet, low, feet.add(1, 1, 1), high, .6, false), "adjacent lane stays open");
-        check(!PursuitPolicy.followingTooClosely(feet, low, feet.add(1, 5, 0), high, .6, false), "different floors");
-        check(!PursuitPolicy.followingTooClosely(feet, low, feet.add(1, 0, 0), step(2, 3, 1, 2), .6, false),
+        check(!PassagePolicy.followingTooClosely(feet, low, feet.add(-.8, 0, 0), high, .6, false), "the front mob has priority");
+        check(!PassagePolicy.followingTooClosely(feet, low, feet.add(1, 1, 1), high, .6, false), "adjacent lane stays open");
+        check(!PassagePolicy.followingTooClosely(feet, low, feet.add(1, 5, 0), high, .6, false), "different floors");
+        check(!PassagePolicy.followingTooClosely(feet, low, feet.add(1, 0, 0), step(2, 3, 1, 2), .6, false),
                 "opposing routes cannot force a reciprocal wait");
-        check(PursuitPolicy.followingTooClosely(feet, low, feet.add(.75, 0, 0), low, .6, false)
-                        && !PursuitPolicy.followingTooClosely(feet, low, feet.add(.75, 0, 0), low, .6, true),
+        check(PassagePolicy.followingTooClosely(feet, low, feet.add(.75, 0, 0), low, .6, false)
+                        && !PassagePolicy.followingTooClosely(feet, low, feet.add(.75, 0, 0), low, .6, true),
                 "a waiting mob can enter a moving line at the foot of a stair");
-        check(PursuitPolicy.followingTooClosely(feet, low, feet.add(.5, 0, 0), low, .6, true),
+        check(PassagePolicy.followingTooClosely(feet, low, feet.add(.5, 0, 0), low, .6, true),
                 "at a stair entrance the turn still requires room for both bodies");
-        check(PursuitPolicy.followingTooClosely(feet, low, feet.add(1.4, .5, 0), high, .6, true),
+        check(PassagePolicy.followingTooClosely(feet, low, feet.add(1.4, .5, 0), high, .6, true),
                 "the first half step restores climbing distance");
-        check(PursuitPolicy.followingTooClosely(feet, low, feet.add(1.4, -.5, 0), high, .6, true),
+        check(PassagePolicy.followingTooClosely(feet, low, feet.add(1.4, -.5, 0), high, .6, true),
                 "changing height in either direction retains spacing");
         Vec3 landing = new Vec3(1.5, 2.5, 0);
         check(LayeredNavigationRuntime.intermediateStep(high, landing) != null, "a half stair can be verified");
         check(LayeredNavigationRuntime.intermediateStep(high, landing.add(0, .1, 0)) == null, "never skip height");
         check(LayeredNavigationRuntime.intermediateStep(high, landing.add(0, 0, .5)) == null, "outside the next step");
         check(LayeredNavigationRuntime.intermediateStep(step(2, 3, 1, 2), landing) == null, "downhill keeps exact arrival");
+    }
+
+    private static void rejoiningAFlatLaneAfterAPush() {
+        for (int sign : new int[]{-1, 1}) {
+            var turn = new SurfaceNode(new Vec3(6.5, 1, 11.5), 1);
+            var beyond = new SurfaceNode(turn.feet().add(sign, 0, 0), 1);
+            var entry = new SurfaceNode(turn.feet().add(-sign * .86, 0, -1.31), 1);
+            var approach = new TraversalEdge(entry, turn, TraversalEdge.Action.PRECISE_MOVE,
+                    List.of(entry.feet(), turn.feet()), 1.6, Map.of());
+            var exit = new TraversalEdge(turn, beyond, TraversalEdge.Action.WALK,
+                    List.of(turn.feet(), beyond.feet()), 1, Map.of());
+            Vec3 ahead = turn.feet().add(.60 * sign, 0, -.51);
+            check(PassagePolicy.pastMerge(approach, exit, ahead), "pushed onto the outgoing lane");
+            check(PassagePolicy.pastMerge(approach, exit, turn.feet().add(1.17 * sign, 0, .51)),
+                    "a waiting crowd can push a mob one point ahead");
+            for (var offset : List.of(new Vec3(-sign * .6, 0, 0), new Vec3(.6 * sign, 0, .76),
+                    new Vec3(1.51 * sign, 0, 0), new Vec3(.7 * sign, .5, 0), new Vec3(0, 0, -.51)))
+                check(!PassagePolicy.pastMerge(approach, exit, turn.feet().add(offset)),
+                        "stay on this floor, ahead of the merge and inside the lane");
+            check(!PassagePolicy.pastMerge(approach, null, ahead), "keep the final point");
+            var reverse = new TraversalEdge(beyond, turn, TraversalEdge.Action.WALK,
+                    List.of(beyond.feet(), turn.feet()), 1, Map.of());
+            check(!PassagePolicy.pastMerge(reverse, exit, ahead), "no shortcut across a reversal");
+            for (var action : List.of(TraversalEdge.Action.DROP, TraversalEdge.Action.NATIVE_INTERACTION,
+                    TraversalEdge.Action.STEP)) {
+                check(!PassagePolicy.pastMerge(new TraversalEdge(entry, turn, action,
+                        approach.controlPoints(), 1, Map.of()), exit, ahead), "keep special approaches");
+                check(!PassagePolicy.pastMerge(approach, new TraversalEdge(turn, beyond, action,
+                        exit.controlPoints(), 1, Map.of()), ahead), "keep special exits");
+            }
+        }
+    }
+
+    private static void aTurningLeaderCannotYieldBackToItsFollower() {
+        for (int sign : new int[]{-1, 1}) {
+            var corner = new SurfaceNode(new Vec3(7.5, 1, 10.5), 1);
+            var before = new SurfaceNode(corner.feet().add(-sign, 0, 1), 1);
+            var after = new SurfaceNode(corner.feet().add(sign, 0, 0), 1);
+            var approach = new TraversalEdge(before, corner, TraversalEdge.Action.WALK,
+                    List.of(before.feet(), corner.feet()), Math.sqrt(2), Map.of());
+            var exit = new TraversalEdge(corner, after, TraversalEdge.Action.WALK,
+                    List.of(corner.feet(), after.feet()), 1, Map.of());
+            Vec3 leader = corner.feet().add(-.36 * sign, 0, -.08);
+            Vec3 follower = corner.feet().add(-.15 * sign, 0, .62);
+            check(PassagePolicy.followingTooClosely(leader, exit, follower, approach, .6, false)
+                    && PassagePolicy.followingTooClosely(follower, approach, leader, exit, .6, false),
+                    "the two lane projections disagree on which mob is ahead");
+            for (boolean first : new boolean[]{ false, true }) {
+                check(!PassagePolicy.waitForPeer(exit, null, leader, approach, exit, follower, first, true),
+                        "let the leader clear the merge regardless of entity order");
+                check(PassagePolicy.waitForPeer(approach, exit, follower, exit, null, leader, !first, true)
+                        && PassagePolicy.waitForPeer(approach, exit, follower, exit, null, leader, !first, false),
+                        "a real turn needs room even during a merge");
+                check(PassagePolicy.waitForPeer(exit, null, leader, approach, null, follower, first, true),
+                        "a lane without the same exit retains normal spacing");
+            }
+        }
     }
 
     private static void convergingAtOneEntrance() {
@@ -507,25 +650,25 @@ public final class PursuitPolicyCompatTest {
         var exit = new TraversalEdge(corner, beyond, TraversalEdge.Action.WALK,
                 List.of(corner.feet(), beyond.feet()), 1, Map.of());
         Vec3 front = east.feet().add(-.75, 0, 0), rear = west.feet().add(.25, 0, 0);
-        check(PursuitPolicy.clearingEntrance(left, exit, rear, right, exit, front, false)
-                        && !PursuitPolicy.clearingEntrance(right, exit, front, left, exit, rear, true),
+        check(PassagePolicy.clearingEntrance(left, exit, rear, right, exit, front, false)
+                        && !PassagePolicy.clearingEntrance(right, exit, front, left, exit, rear, true),
                 "opposite approaches to one doorway have one leader");
         var across = new TraversalEdge(corner, east, TraversalEdge.Action.WALK,
                 List.of(corner.feet(), east.feet()), 1, Map.of());
-        check(!PursuitPolicy.clearingEntrance(left, across, rear, across, null, corner.feet(), false),
+        check(!PassagePolicy.clearingEntrance(left, across, rear, across, null, corner.feet(), false),
                 "ordinary following handles a straight line without a second wait");
         var descending = step(-1, 2, 0, 1);
-        check(PursuitPolicy.clearingEntrance(descending, exit, descending.from().feet(), exit, null, corner.feet(), false),
+        check(PassagePolicy.clearingEntrance(descending, exit, descending.from().feet(), exit, null, corner.feet(), false),
                 "a sharp turn after the last stair must leave the landing clear");
         Vec3 tie = east.feet().add(-.25, 0, 0);
-        check(PursuitPolicy.clearingEntrance(left, exit, rear, right, exit, tie, true)
-                        && !PursuitPolicy.clearingEntrance(right, exit, tie, left, exit, rear, false),
+        check(PassagePolicy.clearingEntrance(left, exit, rear, right, exit, tie, true)
+                        && !PassagePolicy.clearingEntrance(right, exit, tie, left, exit, rear, false),
                 "equal distances have no reciprocal wait");
-        check(PursuitPolicy.clearingEntrance(left, exit, rear, exit, null, corner.feet(), false)
-                        && !PursuitPolicy.clearingEntrance(left, exit, rear, exit, null, beyond.feet(), true),
+        check(PassagePolicy.clearingEntrance(left, exit, rear, exit, null, corner.feet(), false)
+                        && !PassagePolicy.clearingEntrance(left, exit, rear, exit, null, beyond.feet(), true),
                 "resume once the exit is clear");
-        check(!PursuitPolicy.clearingEntrance(left, exit, rear, right, step(0, 1, 1, 2), front, true)
-                        && !PursuitPolicy.clearingEntrance(left, exit, rear, right, null, front, true),
+        check(!PassagePolicy.clearingEntrance(left, exit, rear, right, step(0, 1, 1, 2), front, true)
+                        && !PassagePolicy.clearingEntrance(left, exit, rear, right, null, front, true),
                 "a crossing with no common exit stays independent");
     }
 
@@ -534,6 +677,10 @@ public final class PursuitPolicyCompatTest {
         var middle = new RouteExecutionState();
         var last = new RouteExecutionState();
         UUID target = UUID.randomUUID(), other = UUID.randomUUID();
+        middle.waitForSpace();
+        check(middle.passageGraceUntil(target) == 0 && !last.yieldTo(1000, target, middle, 400)
+                        && middle.leaveQueue() && !middle.leaveQueue(),
+                "a stopped peer only requires one departure recheck");
         check(!middle.takeMergeTurn(1000, target, 400), "only a real queue can grant a turn");
         check(middle.yieldTo(1000, target, first, 990), "front is advancing on the same stair");
         check(!middle.takeMergeTurn(1000, target, 841) && middle.takeMergeTurn(1001, target, 841),
@@ -568,6 +715,229 @@ public final class PursuitPolicyCompatTest {
         middle.clearRoute();
         check(!last.yieldTo(1091, target, middle, 400) && middle.passageGraceUntil(target) == 0,
                 "losing the target ends the queue");
+    }
+
+    private static void levelCorridorSuggestions() {
+        Vec3 start = new Vec3(-7.5, 1, 10.375);
+        check(start.add(1, 0, 0).equals(PursuitSearchOrder.alongCorridor(start, new Vec3(6.5, 1, 10.5), false)),
+                "a straight step preserves the current fractional lane");
+        Vec3 seam = new Vec3(0, 1, -9.5);
+        check(seam.add(0, 0, -1).equals(PursuitSearchOrder.alongCorridor(seam, new Vec3(.5, 1, -13.5), true)),
+                "travel along the seam of facing half slabs");
+        Vec3 centred = new Vec3(-7.5, 1, 10.5), target = centred.add(8, 0, 0);
+        check(PursuitSearchOrder.alongCorridor(centred, target, true) == null,
+                "a guided approach still looks for its turn before entering the lane");
+        check(centred.add(1, 0, 0).equals(PursuitSearchOrder.alongCorridor(centred, target, false)),
+                "a local scout can follow the centre");
+        check(start.add(1, 0, 0).equals(PursuitSearchOrder.alongCorridor(start, target, true)),
+                "a follower can continue from its own offset");
+        for (Vec3 goal : List.of(start.add(1.5, 0, 0), start.add(4, .25, 0), start.add(2, 0, .51))) {
+            check(PursuitSearchOrder.alongCorridor(start, goal, false) == null
+                            && PursuitSearchOrder.alongCorridor(start, goal, true) == null,
+                    "leave turns, height changes and arrivals to the search");
+        }
+    }
+
+    private static void onlyOrderedWaitsPauseTheStallClock() {
+        UUID target = UUID.randomUUID(), other = UUID.randomUUID();
+        var leader = new RouteExecutionState();
+        var rear = new RouteExecutionState();
+        rear.waitForSpace();
+        rear.recordHold(1000, target, 800);
+        check(rear.heldTicks(target, 800) == 0, "a stationary neighbour cannot create a wait allowance");
+        check(rear.yieldTo(1001, target, leader, 990), "the same queue has real motion");
+        rear.recordHold(1001, target, 800);
+        rear.recordHold(1001, target, 800);
+        rear.recordHold(1003, target, 800);
+        rear.recordHold(1004, other, 800);
+        rear.resumeAfterQueue();
+        rear.recordHold(1005, target, 800);
+        check(rear.heldTicks(target, 800) == 2 && rear.heldTicks(other, 800) == 0,
+                "count distinct hold ticks, never skipped time, movement commands or another target");
+        rear.waitForSpace();
+        rear.recordHold(1080, target, 800);
+        rear.recordHold(1081, target, 800);
+        check(rear.heldTicks(target, 800) == 3 && rear.passageGraceUntil(target) == 1081,
+                "a hold must be inside the original, unextended window");
+        check(!leader.yieldTo(1081, target, rear, 800), "held ticks never propagate to another mob");
+        rear.clearRoute(target);
+        check(rear.heldTicks(target, 800) == 3 && rear.heldTicks(target, 1082) == 0,
+                "only time spent waiting since the last real progress belongs to this pursuit");
+        check(rear.yieldTo(1090, target, leader, 1088), "new movement allows another hold");
+        rear.recordHold(1090, target, 1082);
+        check(rear.heldTicks(target, 1082) == 1, "never accumulate across real progress");
+        rear.clearRoute(other);
+        check(rear.heldTicks(target, 1082) == 0, "changing target clears all hold accounting");
+    }
+
+    private static void passageEvidenceDuringAlignment() {
+        UUID target = UUID.randomUUID();
+        var profile = new MovementProfile(.6, 1.8, 1, false, true, true, "passage");
+        Vec3 corner = new Vec3(10.33, 1, 6.5), near = corner.add(0, 0, .2), end = corner.add(0, 0, 1);
+        var scout = new RouteExecutionState();
+        var middle = new RouteExecutionState();
+        var rear = new RouteExecutionState();
+        var approach = new RoutePlan(UUID.randomUUID(), target, end, profile,
+                List.of(precise(corner.add(1, 0, 0), corner), precise(corner, end)), List.of(), Map.of());
+        try {
+            middle.usePlan(new RoutePlan(UUID.randomUUID(), target, end, profile,
+                    List.of(precise(near.add(-1, 0, 0), near), precise(near, end)), List.of(), Map.of()));
+            check(middle.yieldTo(860, target, scout, 860) && middle.resumeAfterQueue() && !middle.resumeAfterQueue(),
+                    "a pushed body must recheck its departure exactly once");
+            rear.usePlan(new RoutePlan(UUID.randomUUID(), target, end, profile,
+                    List.of(precise(end, corner), precise(corner, corner.add(0, 0, -1))), List.of(), Map.of()));
+            check(!rear.yieldTo(870, target, middle, 686), "moving peers cannot help an opposite lane");
+            Vec3 raised = corner.add(0, .25, 0), next = end.add(0, .25, 0);
+            rear.usePlan(new RoutePlan(UUID.randomUUID(), target, next, profile,
+                    List.of(precise(raised.add(1, 0, 0), raised), precise(raised, next)), List.of(), Map.of()));
+            check(!rear.yieldTo(875, target, middle, 686), "the adjacent raised lane is separate");
+            rear.usePlan(approach);
+            check(!rear.yieldTo(879, UUID.randomUUID(), middle, 686), "movement belongs to one pursuit");
+            check(rear.yieldTo(880, target, middle, 686) && rear.passageGraceUntil(target) == 960,
+                    "a replanned follower sees the entry that its neighbour just witnessed");
+            check(!rear.yieldTo(940, target, middle, 686) && rear.passageGraceUntil(target) == 960,
+                    "alignment cannot refresh the original movement time");
+            check(middle.yieldTo(970, target, scout, 970) && middle.resumeAfterQueue(), "observe another passage");
+            middle.leaveQueue();
+            check(!rear.yieldTo(971, target, middle, 686), "changing edge discards the old signal");
+        } finally {
+            middle.clearRoute();
+            rear.clearRoute();
+        }
+    }
+
+    private static void localRouteHints() {
+        var hints = new RouteHints();
+        var trail = new RouteHints.Trail();
+        Vec3 start = new Vec3(6.5, 1, 10.375);
+        for (int i = 0; i < 8; i++) trail.append(start.add(i, 0, 0), start.add(i + 1, 0, 0));
+        Vec3 goal = start.add(8, 0, 0);
+        hints.remember(start, trail, goal, 100);
+        var guide = hints.find(start, goal.add(.5, 0, 0), 101);
+        check(guide != null && start.add(1, 0, 0).equals(guide.next(start)),
+                "a nearby group can suggest the exact fractional step");
+        check(hints.find(start, goal.add(0, 0, 2), 101) == null, "a local hint cannot attract a different lane");
+        check(hints.find(start, goal.add(0, 1, 0), 101) == null, "do not borrow the other floor");
+        hints.forget(precise(start, start.add(1, 0, 0)));
+        check(hints.find(start, goal, 101) == null, "a rejected entrance retires the local hint");
+    }
+
+    private static void neighbouringLanesAndPushedTurns() {
+        var turn = precise(new Vec3(6.7, 1, 10.5), new Vec3(6.5, 1, 10.375));
+        var exit = precise(turn.to().feet(), new Vec3(7.5, 1, 10.375));
+        var other = precise(new Vec3(5.5, 1, 10.5), new Vec3(6.5, 1, 10.45));
+        var peerExit = precise(other.to().feet(), new Vec3(7.5, 1, 10.45));
+        check(PassagePolicy.sameOpening(turn, exit, other, peerExit), "same opening at different offsets");
+        check(!PassagePolicy.sameOpening(turn, exit, other, precise(other.to().feet(), new Vec3(7.5, 1, 11))),
+                "diverging exits are independent");
+        check(!PassagePolicy.preciseExit(turn, precise(turn.to().feet(), new Vec3(7.5, 1.25, 10.375))),
+                "a rising exit keeps its step proof");
+        Vec3 near = new Vec3(6.6, 1, 10.38), far = new Vec3(6, 1, 10.26);
+        check(!PassagePolicy.waitForPeer(turn, exit, near, other, peerExit, far, true, true)
+                        && PassagePolicy.waitForPeer(other, peerExit, far, turn, exit, near, false, false),
+                "same-mouth approaches cannot both yield");
+        Vec3 pushed = new Vec3(6.9, 1, 10.375), waiting = other.to().feet();
+        check(!PassagePolicy.waitForPeer(turn, exit, pushed, other, peerExit, waiting, true, true)
+                        && PassagePolicy.waitForPeer(other, peerExit, waiting, turn, exit, pushed, false, false),
+                "a body past the corner clears it before the one nearer the old waypoint");
+        check(PassagePolicy.linedUp(exit, pushed, .065)
+                        && !PassagePolicy.linedUp(exit, pushed.add(0, 0, .07), .065),
+                "recheck a correction only when laterally aligned");
+        Vec3 mouth = new Vec3(6.5, 1, 0);
+        var approach = precise(mouth.add(-1, 0, 0), mouth);
+        var step = step(6.5, 1, 7.5, 1.25);
+        check(PassagePolicy.mergeExit(approach, step) && !PassagePolicy.preciseExit(approach, step),
+                "reserve the first step of a flight without treating it as a flat exit");
+        check(!PassagePolicy.sameOpening(approach, precise(mouth, mouth.add(.1, 0, 0)),
+                approach, precise(mouth, mouth.add(-.1, 0, 0))), "opposite short turns stay separate");
+        check(!PassagePolicy.pastOpening(turn, exit, turn.from().feet()), "waiting outside is not a push through");
+        check(PassagePolicy.pastOpening(turn, exit, new Vec3(7.2, 1, 10.31)), "pushed into the open lane");
+        check(!PassagePolicy.pastOpening(turn, exit, new Vec3(7.2, 1, 10.66))
+                        && !PassagePolicy.pastOpening(turn, exit, new Vec3(7.2, 1.25, 10.375)),
+                "stay aligned on this floor");
+    }
+
+    private static void retryOnLongPassageOnly() {
+        var state = new RouteExecutionState();
+        var profile = new MovementProfile(.6, 1.8, 1, false, true, true, "passage");
+        var edges = new java.util.ArrayList<TraversalEdge>();
+        for (int i = 0; i < 24; i++) {
+            Vec3 from = new Vec3(i, 1, .5), to = from.add(1, 0, 0);
+            edges.add(i == 5 ? precise(from, to)
+                    : new TraversalEdge(new SurfaceNode(from, 1), new SurfaceNode(to, 1),
+                            TraversalEdge.Action.WALK, List.of(from, to), 1, Map.of()));
+        }
+        for (int length : new int[]{23, 24}) {
+            state.usePlan(new RoutePlan(UUID.randomUUID(), UUID.randomUUID(), edges.get(length - 1).to().feet(),
+                    profile, edges.subList(0, length), List.of(), Map.of()));
+            try {
+                for (int i = 0; i <= length; i++) {
+                    state.edgeIndex = i;
+                    check(state.aligningLongRoute() == (length == 24 && (i == 4 || i == 5)),
+                            "only the approach to a long route's precise move and the move itself");
+                }
+            } finally {
+                state.clearRoute();
+            }
+        }
+    }
+
+    private static void approachingTheSamePassage() {
+        Vec3 start = new Vec3(5.5, 1, 10.5), corner = new Vec3(6.5, 1, 10.375);
+        Vec3 end = corner.add(1, 0, 0);
+        TraversalEdge entry = precise(start, corner), through = precise(corner, end);
+        var rear = new RouteExecutionState();
+        var peer = new RouteExecutionState();
+        var target = UUID.randomUUID();
+        var profile = new MovementProfile(.6, 1.8, 1, false, true, true, "passage");
+        var plan = new RoutePlan(UUID.randomUUID(), target, end.add(1, 0, 0), profile,
+                List.of(entry, through, precise(end, end.add(1, 0, 0))), List.of(), Map.of());
+        rear.usePlan(plan);
+        peer.usePlan(plan);
+        try {
+            int first = PassagePolicy.firstPassageStep(rear);
+            check(first == 0, "include a short alignment before a turn");
+            peer.edgeIndex = 1;
+            check(PassagePolicy.clearingLane(rear, first, start, peer, corner, .6),
+                    "a peer is already entering this passage");
+            check(!PassagePolicy.clearedOpening(through, peer, end),
+                    "a planned step alone does not confirm traffic");
+            Vec3 close = corner.add(.1, 0, 0);
+            peer.edgeIndex = 2;
+            check(PassagePolicy.clearedOpening(through, peer, end.add(1, 0, 0)),
+                    "the immediate follower can see a peer just beyond the entrance");
+            check(!PassagePolicy.clearedOpening(through, peer, end.add(3, 0, 0))
+                            && !PassagePolicy.clearedOpening(through, peer, end.add(0, .25, 0))
+                            && !PassagePolicy.clearedOpening(through, peer, end.add(0, 0, 1))
+                            && !PassagePolicy.clearedOpening(through, peer, corner.add(-1, 0, 0)),
+                    "traffic must be local and still ahead on this line and floor");
+            check(rear.waitForTraffic(90, target, 11) && !rear.waitForTraffic(91, target, 11)
+                            && rear.passageGraceUntil(target) == 170,
+                    "old traffic loses its effect at the same deadline as direct following");
+            check(PassagePolicy.clearingLane(rear, first, close, peer, end, .6),
+                    "let a peer clear a recently completed step");
+            check(!PassagePolicy.clearingLane(rear, first, close, peer, end.add(2, 0, 0), .6),
+                    "the rear may move once the leader is distant");
+            peer.usePlan(new RoutePlan(UUID.randomUUID(), target, corner, profile,
+                    List.of(precise(end, corner)), List.of(), Map.of()));
+            check(!PassagePolicy.clearingLane(rear, first, close, peer, end, .6), "opposite traffic");
+            peer.usePlan(new RoutePlan(UUID.randomUUID(), target, end, profile,
+                    List.of(precise(corner.add(0, 0, 1), end.add(0, 0, 1))), List.of(), Map.of()));
+            peer.edgeIndex = 1;
+            check(!PassagePolicy.clearedOpening(through, peer, end),
+                    "returning from a parallel lane is not passage evidence");
+            peer.edgeIndex = 0;
+            check(!PassagePolicy.clearingLane(rear, first, close, peer, end.add(0, 0, 1), .6),
+                    "a nearby parallel lane does not join this queue");
+        } finally {
+            peer.clearRoute();
+            rear.clearRoute();
+        }
+    }
+
+    private static TraversalEdge precise(Vec3 from, Vec3 to) {
+        return new TraversalEdge(new SurfaceNode(from, 1), new SurfaceNode(to, 1),
+                TraversalEdge.Action.PRECISE_MOVE, List.of(from, to), from.distanceTo(to), Map.of());
     }
 
     private static TraversalEdge step(double x, double y, double endX, double endY) {

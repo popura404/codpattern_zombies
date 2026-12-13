@@ -10,6 +10,7 @@ public final class ZombiesMobRecycleProgressCompatTest {
         activeEngagementPreservesStationaryCombat();
         actionGraceHasAFiniteDeadline();
         observationUsesGameTimeAndProvidesInitialGrace();
+        verifiedTrafficOnlyPausesRecordedTicks();
         System.out.println("PASS zombies mob recycle progress compat");
     }
 
@@ -67,6 +68,20 @@ public final class ZombiesMobRecycleProgressCompatTest {
                 "the full initial game-time recovery window must be retained");
         require(monitor.timedOut(50_640L, 0L, 0L, 0L),
                 "skipped observations must not delay expiry by counting scanner invocations");
+    }
+
+    private static void verifiedTrafficOnlyPausesRecordedTicks() {
+        var monitor = new ZombiesMobRecycleService.GroundStallMonitor(1_000L);
+        require(!monitor.timedOut(1_399L, 1_000L, 0, 0, 80)
+                        && monitor.timedOut(1_400L, 1_000L, 0, 0, 80),
+                "a verified pause of 80 ticks permits exactly 320 ticks of attempted pursuit");
+        require(!monitor.timedOut(1_639L, 1_000L, 0, 0, 900)
+                        && monitor.timedOut(1_640L, 1_000L, 0, 0, 900),
+                "without new movement even a very long queue has a finite additional allowance");
+        require(monitor.timedOut(1_320L, 0, 0, 0, 320),
+                "time waiting before observation must not extend the initial recovery window");
+        require(monitor.timedOut(1_320L, 1_000L, 0, 0, -1),
+                "no verified waiting keeps the ordinary deadline");
     }
 
     private static void require(boolean condition, String message) {

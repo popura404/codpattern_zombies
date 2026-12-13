@@ -54,6 +54,7 @@ public final class TraversalValidator {
     private static final double FLAT_PROOF_STATE = Double.POSITIVE_INFINITY;
     private static final int MAX_LOCAL_BOXES = 1024;
     private static final int MAX_CANDIDATES = 1024;
+    private static final int[] CURRENT_COLUMN = {0, 0};
     private static final int[][] DIRECTIONS = {{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
     private final NavigationContext context;
     private final NavigationGraphCache cache;
@@ -132,8 +133,8 @@ public final class TraversalValidator {
     }
     /** The movement scan contains the actual standing body and its support. */
     ValidationCursor beginPassage(Mob mob, TraversalEdge edge, MovementProfile profile, double tolerance) {
-        if ((edge.action() != TraversalEdge.Action.WALK && edge.action() != TraversalEdge.Action.STEP) || !(tolerance > 0))
-            throw new IllegalArgumentException("Through validation requires a walk or step and arrival tolerance");
+        if (!(tolerance > 0) || edge.action() != TraversalEdge.Action.STEP && !PassagePolicy.levelApproach(edge))
+            throw new IllegalArgumentException("Through validation requires a level move or step and arrival tolerance");
         return new ValidationCursor(mob,edge,profile,tolerance);
     }
     public ValidationCursor beginStanding(Mob mob,SurfaceNode target,MovementProfile profile,double tolerance) {
@@ -320,6 +321,12 @@ public final class TraversalValidator {
                 }
                 TraversalEdge checked=localEdge(cursor.mob,node(cursor.mob.position()),cursor.edge.to().feet(),
                         cursor.profile,cursor.scan,cursor.edge.action()==TraversalEdge.Action.STEP);
+                // A push may invalidate this particular approach without changing the map.
+                // Only a failed standing test at the planned destination contradicts the
+                // saved endpoint. Use the same fresh scan at the same projected height.
+                if (checked == null && PassagePolicy.levelApproach(cursor.edge)
+                        && Math.abs(cursor.actual.y - cursor.edge.to().feet().y) <= EPSILON)
+                    cursor.blockedDestination = !standing(cursor.edge.to().feet(), cursor.profile, cursor.scan);
                 cursor.finish(checked==null?Verdict.BLOCKED:
                         checked.action()==TraversalEdge.Action.NATIVE_INTERACTION?Verdict.NATIVE_INTERACTION:Verdict.CLEAR);
                 continue;
@@ -359,8 +366,10 @@ public final class TraversalValidator {
         private Verdict verdict=Verdict.UNKNOWN;
         private Verdict provisionalVerdict;
         private Iterator<Map.Entry<NavigationGraphCache.TileKey,Long>> checkingInput,checkingLocal,checkingDrop;
-        private boolean inputReady, standingChecked;
+        private boolean inputReady, standingChecked, blockedDestination;
         private long evidenceRevision=Long.MIN_VALUE;
+
+        boolean blockedDestination() { return done && verdict == Verdict.BLOCKED && blockedDestination; }
         @Override public void close() {
             scan.close(); if (drop!=null) drop.close(); checkingInput=null;checkingLocal=null;checkingDrop=null;
         }
@@ -448,6 +457,13 @@ public final class TraversalValidator {
     public boolean arrivalSnapshotApplies(ValidationCursor cursor) {
         return cursor.standingTarget==null || isStanding(cursor.mob,cursor.standingTarget,cursor.profile,cursor.tolerance)
                 && sameDeparture(cursor);
+    }
+
+    /** A waiting body can be pushed farther than a narrow exit permits. */
+    boolean canResume(ValidationCursor cursor) {
+        if (cursor.edge != null && cursor.edge.action() == TraversalEdge.Action.PRECISE_MOVE)
+            return cursor.mob.onGround() && cursor.mob.position().distanceToSqr(cursor.actual) <= EPSILON * EPSILON;
+        return sameDeparture(cursor);
     }
 
     boolean sameDeparture(ValidationCursor cursor) {
@@ -670,12 +686,16 @@ public final class TraversalValidator {
             }
             if (!cursor.nativeGenerated) {
                 recordScanWork(ScanPhase.NATIVE_CANDIDATES);
+                if (cursor.local.partialHorizontal && (cursor.includeDetail || cursor.local.lateralObstacle)
+                        && cursor.columns == null)
+                    cursor.columns = new TraversalColumns(cursor.from.feet(), cursor.profile);
                 int end=Math.min(cursor.local.boxes.size(),cursor.nativeBoxIndex+SHAPE_BATCH);
                 while (cursor.nativeBoxIndex<end) {
                     AABB box=cursor.local.boxes.get(cursor.nativeBoxIndex);
                     Set<Vec3> additions=new LinkedHashSet<>();
-                    if (box.maxY>=cursor.from.feet().y-1-EPSILON
-                            && box.maxY<=cursor.from.feet().y+cursor.profile.stepHeight()+EPSILON) {
+                    boolean support = box.maxY >= cursor.from.feet().y - 1 - EPSILON
+                            && box.maxY <= cursor.from.feet().y + cursor.profile.stepHeight() + EPSILON;
+                    if (support) {
                         for (int[] direction : DIRECTIONS) {
                             Vec3 feet=new Vec3(Mth.floor(cursor.from.feet().x)+direction[0]+0.5,box.maxY,
                                     Mth.floor(cursor.from.feet().z)+direction[1]+0.5);
@@ -694,7 +714,8 @@ public final class TraversalValidator {
                     if (cursor.nativeCandidates.size()+additions.size()>MAX_CANDIDATES) {
                         cursor.limited=true; return new NeighborBatch(ready,ScanStatus.RESOURCE_LIMITED,used);
                     }
-                    if (!cursor.reserve(additions.size())) return new NeighborBatch(ready,ScanStatus.RESOURCE_LIMITED,used);
+                    if (!cursor.retainSamples(box, support, additions.size()))
+                        return new NeighborBatch(ready,ScanStatus.RESOURCE_LIMITED,used);
                     cursor.nativeCandidates.addAll(additions); cursor.nativeBoxIndex++;
                 }
                 if (cursor.nativeBoxIndex>=cursor.local.boxes.size()) {
@@ -715,6 +736,12 @@ public final class TraversalValidator {
             }
             if (cursor.nativeIndex<cursor.nativePending.size()) {
                 recordScanWork(ScanPhase.NATIVE_EDGES);
+                if (cursor.columns != null) {
+                    int limit = Math.min(cursor.nativePending.size(), cursor.nativeIndex+SHAPE_BATCH);
+                    while (cursor.nativeIndex<limit && cursor.columns.blocked(cursor.nativePending.get(cursor.nativeIndex)))
+                        cursor.nativeIndex++;
+                    if (cursor.nativeIndex==limit) continue;
+                }
                 Vec3 feet=cursor.nativePending.get(cursor.nativeIndex);
                 TraversalEdge edge=localEdge(cursor.mob,cursor.from,feet,cursor.profile,cursor.local);
                 if (edge!=null) {
@@ -727,7 +754,7 @@ public final class TraversalValidator {
             }
             if (!cursor.generated) {
                 recordScanWork(ScanPhase.FINE_CANDIDATES);
-                if (!cursor.includeDetail && cursor.local.partialHorizontal && !cursor.canSimplifyStairs()) {
+                if (cursor.columns == null && cursor.local.partialHorizontal && !cursor.canSimplifyStairs()) {
                     cursor.exhaustive=false;
                     cursor.done=true;
                     continue;
@@ -739,7 +766,6 @@ public final class TraversalValidator {
             if (cursor.candidateIndex < cursor.candidates.size()) {
                 recordScanWork(ScanPhase.FINE_EDGES);
                 Vec3 feet = cursor.candidates.get(cursor.candidateIndex);
-                if (cursor.nativeCandidates.contains(feet)) { cursor.candidateIndex++; continue; }
                 TraversalEdge edge = localEdge(cursor.mob, cursor.from, feet, cursor.profile, cursor.local);
                 if (edge != null) {
                     if (!cursor.outputs.retain(edge)) return new NeighborBatch(ready,ScanStatus.RESOURCE_LIMITED,used);
@@ -792,6 +818,7 @@ public final class TraversalValidator {
         private boolean generated, limited, done,nativeGenerated,centredExit,simplifiedStairsCounted;
         private DropCursor drop;
         private CandidateColumn column;
+        private TraversalColumns columns;
         private final NavigationGraphCache.TransientLease lease=cache.transientLease();
         private final EdgeOutputs outputs = new EdgeOutputs();
         private boolean capacityLimited;
@@ -799,10 +826,22 @@ public final class TraversalValidator {
         @Override public void close() {
             local.close(); if (flat!=null) flat.close(); if (drop!=null) drop.close(); lease.close(); outputs.close();
             candidates.clear(); nativeCandidates.clear(); nativePending.clear(); candidateSet.clear(); departures.clear();
-            column=null;
+            column=null; columns=null;
         }
         private boolean reserve(int entries) {
             if (lease.reserve(entries)) return true; capacityLimited=true; return false;
+        }
+        private boolean retainSamples(AABB box, boolean support, int centres) {
+            if (columns == null) return reserve(centres);
+            double y = from.feet().y;
+            boolean side = box.maxY >= y - EPSILON && box.minY < y + profile.height() + EPSILON
+                    && (!wholeAxis(box.minX, box.maxX) || !wholeAxis(box.minZ, box.maxZ));
+            // Charge every extra reference atomically. A suspended batch can retry the same box.
+            if (!reserve(centres + (support ? 1 : 0) + (side ? 1 : 0))) return false;
+            if (!local.doors.contains(box)) columns.index(box);
+            if (side) columns.sides.add(box);
+            if (support) columns.supports.add(box);
+            return true;
         }
         private void recordNativeExit(Vec3 feet) {
             if (Math.abs(feet.y-from.feet().y)>EPSILON) return;
@@ -1040,13 +1079,19 @@ public final class TraversalValidator {
             else cursor.generated=true;
             return;
         }
-        if (cursor.directionIndex>=DIRECTIONS.length) {
+        // A single-cell dogleg may require a lateral correction before the next column.
+        if (cursor.directionIndex > DIRECTIONS.length) {
             if (!cursor.reserve(cursor.candidateSet.size())) return;
             cursor.candidates.addAll(cursor.candidateSet); cursor.generated=true; return;
         }
-        int[] direction=DIRECTIONS[cursor.directionIndex];
+        boolean sameCell = cursor.directionIndex == DIRECTIONS.length;
+        int[] direction = sameCell ? CURRENT_COLUMN : DIRECTIONS[cursor.directionIndex];
         if (cursor.column==null) {
             CandidateColumn next=new CandidateColumn(origin,direction);
+            if (cursor.columns.blocked(next.cellX, next.cellZ)) {
+                if (sameCell || maybeDeparture(cursor,direction)) cursor.directionIndex++;
+                return;
+            }
             if (!cursor.reserve(next.xs.size()+next.zs.size())) return;
             cursor.column=next;
         }
@@ -1054,44 +1099,42 @@ public final class TraversalValidator {
         int cellX=column.cellX,cellZ=column.cellZ;
         Set<Double> xs=column.xs,zs=column.zs;
         if (!column.coordinatesDone) {
-            int end=Math.min(cursor.local.boxes.size(),column.boxIndex+SHAPE_BATCH);
+            int end=Math.min(cursor.columns.sides.size(),column.boxIndex+SHAPE_BATCH);
             while (column.boxIndex<end) {
-                AABB box=cursor.local.boxes.get(column.boxIndex);
+                AABB box=cursor.columns.sides.get(column.boxIndex);
                 Set<Double> newXs=new LinkedHashSet<>(),newZs=new LinkedHashSet<>();
-                if (!(box.maxX<cellX-1 || box.minX>cellX+2 || box.maxZ<cellZ-1 || box.minZ>cellZ+2)
-                        && !wholeBlock(box) && box.maxY>=origin.y-EPSILON
-                        && box.minY<origin.y+cursor.profile.height()+EPSILON) {
-                    if (!wholeAxis(box.minX,box.maxX)) {
-                        addCoordinate(newXs,box.minX+half+EPSILON,cellX); addCoordinate(newXs,box.maxX-half-EPSILON,cellX);
-                        addCoordinate(newXs,box.minX-half-EPSILON,cellX); addCoordinate(newXs,box.maxX+half+EPSILON,cellX);
-                    }
-                    if (!wholeAxis(box.minZ,box.maxZ)) {
-                        addCoordinate(newZs,box.minZ+half+EPSILON,cellZ); addCoordinate(newZs,box.maxZ-half-EPSILON,cellZ);
-                        addCoordinate(newZs,box.minZ-half-EPSILON,cellZ); addCoordinate(newZs,box.maxZ+half+EPSILON,cellZ);
-                    }
+                if (box.maxX >= cellX - 1 && box.minX <= cellX + 2 && box.maxZ >= cellZ - 1 && box.minZ <= cellZ + 2) {
+                    boolean tall = box.maxY > origin.y + cursor.profile.stepHeight() + EPSILON;
+                    if (!wholeAxis(box.minX, box.maxX))
+                        TraversalColumns.sample(newXs, box.minX, box.maxX, half, cellX, tall);
+                    if (!wholeAxis(box.minZ, box.maxZ))
+                        TraversalColumns.sample(newZs, box.minZ, box.maxZ, half, cellZ, tall);
                 }
                 newXs.removeAll(xs); newZs.removeAll(zs);
                 if ((xs.size()+newXs.size())*(zs.size()+newZs.size())>256) { cursor.limited=true; return; }
                 if (!cursor.reserve(newXs.size()+newZs.size())) return;
                 xs.addAll(newXs); zs.addAll(newZs); column.boxIndex++;
             }
-            if (column.boxIndex>=cursor.local.boxes.size()) { column.coordinatesDone=true; column.boxIndex=0; }
+            if (column.boxIndex >= cursor.columns.sides.size()) {
+                column.coordinatesDone = true;
+                // With no offsets the earlier centre pass already tested every possible height.
+                column.boxIndex = xs.size() == 1 && zs.size() == 1 ? cursor.columns.supports.size() : 0;
+            }
             return;
         }
-        if (column.boxIndex<cursor.local.boxes.size()) {
+        if (column.boxIndex<cursor.columns.supports.size()) {
             // At most sixteen support boxes and 256 coordinate/shape pairs in one work unit.
             int boxBudget=Math.min(SHAPE_BATCH,256/(xs.size()*zs.size()));
-            int end=Math.min(cursor.local.boxes.size(),column.boxIndex+boxBudget);
+            int end=Math.min(cursor.columns.supports.size(),column.boxIndex+boxBudget);
             while (column.boxIndex<end) {
-                AABB box=cursor.local.boxes.get(column.boxIndex);
+                AABB box=cursor.columns.supports.get(column.boxIndex);
                 Set<Vec3> additions=new LinkedHashSet<>();
-                if (box.maxY>=origin.y-1-EPSILON && box.maxY<=origin.y+cursor.profile.stepHeight()+EPSILON) {
-                    for (double x : xs) for (double z : zs) {
-                        if (x+half<=box.minX+EPSILON || x-half>=box.maxX-EPSILON
-                                || z+half<=box.minZ+EPSILON || z-half>=box.maxZ-EPSILON) continue;
-                        Vec3 feet=new Vec3(x,box.maxY,z);
-                        if (!cursor.candidateSet.contains(feet)) additions.add(feet);
-                    }
+                for (double x : xs) for (double z : zs) {
+                    if (x+half<=box.minX+EPSILON || x-half>=box.maxX-EPSILON
+                            || z+half<=box.minZ+EPSILON || z-half>=box.maxZ-EPSILON) continue;
+                    Vec3 feet=new Vec3(x,box.maxY,z);
+                    if (!cursor.nativeCandidates.contains(feet) && !cursor.candidateSet.contains(feet)
+                            && !cursor.columns.blocked(feet)) additions.add(feet);
                 }
                 if (cursor.candidateSet.size()+additions.size()>MAX_CANDIDATES) { cursor.limited=true; return; }
                 if (!cursor.reserve(additions.size())) return;
@@ -1099,7 +1142,7 @@ public final class TraversalValidator {
             }
             return;
         }
-        if (!maybeDeparture(cursor,direction)) return;
+        if (!sameCell && !maybeDeparture(cursor,direction)) return;
         cursor.lease.release(column.xs.size()+column.zs.size());
         cursor.directionIndex++; cursor.column=null;
     }
@@ -1133,13 +1176,9 @@ public final class TraversalValidator {
         CandidateColumn(Vec3 origin,int[] direction) {
             cellX=Mth.floor(origin.x)+direction[0]; cellZ=Mth.floor(origin.z)+direction[1];
             xs.add(cellX+0.5); zs.add(cellZ+0.5);
-            if (direction[0]==0) xs.add(origin.x);
-            if (direction[1]==0) zs.add(origin.z);
+            if (direction[0]==0 && direction[1]!=0) xs.add(origin.x);
+            if (direction[1]==0 && direction[0]!=0) zs.add(origin.z);
         }
-    }
-
-    private static void addCoordinate(Set<Double> values, double value, int cell) {
-        if (value > cell+EPSILON && value < cell+1-EPSILON) values.add(value);
     }
 
     @Nullable
@@ -1160,8 +1199,10 @@ public final class TraversalValidator {
         if (Math.abs(dy) <= EPSILON) {
             if (!clearSweep(start,to,profile,scan,interaction)
                     || TraversalMath.supportedPrefix(supportIntervals(start,to,profile,scan.boxes)) < 1-EPSILON) return null;
-            action = interaction?TraversalEdge.Action.NATIVE_INTERACTION:
-                    nativePoint(start) && nativePoint(to) ? TraversalEdge.Action.WALK : TraversalEdge.Action.PRECISE_MOVE;
+            if (interaction) action = TraversalEdge.Action.NATIVE_INTERACTION;
+            else if (nativePoint(start) && nativePoint(to) && !scan.raisedAtFeet(start) && !scan.raisedAtFeet(to))
+                action = TraversalEdge.Action.WALK;
+            else action = TraversalEdge.Action.PRECISE_MOVE;
             controls = List.of(start,to);
         } else if (dy > 0 && dy <= profile.stepHeight()+EPSILON) {
             // Native step/jump has a vertical lift, a horizontal phase, then contact with the new floor.
@@ -1184,6 +1225,8 @@ public final class TraversalValidator {
         } else return null;
         double setupCost=action==TraversalEdge.Action.STEP?0.5:
                 action==TraversalEdge.Action.PRECISE_MOVE?0.35:action==TraversalEdge.Action.NATIVE_INTERACTION?1:0;
+        if (action == TraversalEdge.Action.PRECISE_MOVE && scan.cacheProfile != null && scan.partialHorizontal)
+            setupCost += TraversalColumns.sideCost(bodyAt(profile, to), scan.boxes);
         // During neighbour selection, prefer a landing with room to be pushed
         // sideways. Use only support already in the scan. A lone stair remains
         // fully traversable and this preference never changes a live verdict.
@@ -1340,10 +1383,25 @@ public final class TraversalValidator {
         int x,y,z,boxIndex;
         List<AABB> pending = List.of();
         boolean done,waiting,limited,hardLimited,pendingDoor,partialHorizontal;
-        boolean pendingOrdinaryStair,shapeAboveFeet;
+        private long raisedFeetCells, pendingFeetCell;
+        boolean pendingOrdinaryStair,shapeAboveFeet,lateralObstacle;
         boolean onlyCoplanarStairPartials=true;
         boolean jumpMotionChecks,jumpMotionBlocked;
         private final NavigationGraphCache.TransientLease lease=cache.transientLease();
+
+        // Vanilla MOVE_TO tests the highest shape anywhere in the feet block.
+        // Keep this separate from physical sweep boxes. A thin lip outside the
+        // sweep can still cause a jump, including on a short suggested step.
+        private boolean raisedAtFeet(Vec3 feet) {
+            return raisedFeetCells != 0 && (raisedFeetCells & cellBit(Mth.floor(feet.x), Mth.floor(feet.z))) != 0;
+        }
+
+        private long cellBit(int columnX, int columnZ) {
+            int index = (columnX - minX) * (maxZ - minZ + 1) + columnZ - minZ;
+            // Local walks fit in 64 cells. Larger scans conservatively share the last bit.
+            return 1L << Math.min(Long.SIZE - 1, index);
+        }
+
         private boolean reserve(int entries) {
             if (lease.reserve(entries)) return true; limited=true; return false;
         }
@@ -1392,12 +1450,17 @@ public final class TraversalValidator {
                         if (!reserve(1+(pendingDoor && !doors.contains(box)?1:0))) return;
                     }
                     boxIndex++; shapes++;
+                    if (pendingFeetCell != 0 && box.maxY > feetY + EPSILON) raisedFeetCells |= pendingFeetCell;
                     if (included) {
                         fingerprint=hashBox(fingerprint,box);
                         if (box.maxY>feetY+EPSILON) shapeAboveFeet=true;
                         if (box.maxY>=feetY-EPSILON && box.minY<area.maxY
                                 && (!wholeAxis(box.minX,box.maxX) || !wholeAxis(box.minZ,box.maxZ))) {
                             partialHorizontal=true;
+                            // A vertical slab can close every cell centre through a doorway.
+                            // Include side positions immediately, even on a climb's first pass.
+                            if (pendingFeetCell != 0 && !pendingDoor && !pendingOrdinaryStair
+                                    && box.maxY > feetY + EPSILON) lateralObstacle = true;
                             if (!pendingOrdinaryStair || Math.abs(box.maxY-feetY)>EPSILON)
                                 onlyCoplanarStairPartials=false;
                         }
@@ -1463,6 +1526,9 @@ public final class TraversalValidator {
                 cells++;
                 BlockPathTypes type=cell.type();
                 pendingDoor=doorAbility && type==BlockPathTypes.DOOR_WOOD_CLOSED;
+                pendingFeetCell = y == Mth.floor(feetY) && !cell.boxes().isEmpty() && type != BlockPathTypes.DOOR_OPEN
+                        && type != BlockPathTypes.DOOR_WOOD_CLOSED && type != BlockPathTypes.DOOR_IRON_CLOSED
+                        && type != BlockPathTypes.FENCE ? cellBit(x, z) : 0;
                 pendingOrdinaryStair=cell.ordinaryStair();
                 if (hazard) {
                     AABB hazardBox=new AABB(pos);
@@ -1602,11 +1668,6 @@ public final class TraversalValidator {
     }
     private static boolean nativePoint(Vec3 p) {
         return Math.abs(p.x-Mth.floor(p.x)-0.5)<EPSILON && Math.abs(p.z-Mth.floor(p.z)-0.5)<EPSILON;
-    }
-    private static boolean wholeBlock(AABB box) {
-        return Math.abs(box.getXsize()-1)<EPSILON && Math.abs(box.getYsize()-1)<EPSILON
-                && Math.abs(box.getZsize()-1)<EPSILON && Math.abs(box.minX-Math.rint(box.minX))<EPSILON
-                && Math.abs(box.minY-Math.rint(box.minY))<EPSILON && Math.abs(box.minZ-Math.rint(box.minZ))<EPSILON;
     }
     private static boolean wholeAxis(double min,double max) {
         return Math.abs(max-min-1)<EPSILON && Math.abs(min-Math.rint(min))<EPSILON;

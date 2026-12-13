@@ -67,13 +67,19 @@ def navigationArrival = project.hasProperty('navigationArrival')
 def navigationLongRange = project.hasProperty('navigationLongRange')
 def navigationRetarget = project.hasProperty('navigationRetarget')
 def navigationStairs = project.hasProperty('navigationStairs')
-def navigationYuushya = project.hasProperty('navigationYuushya')
-def navigationYuushyaBaseline = project.hasProperty('navigationYuushyaBaseline')
-if (navigationYuushya && !navigationStairs) {
-    throw new GradleException('navigationYuushya requires navigationStairs')
+def navigationShapes = project.hasProperty('navigationShapes')
+def navigationYuushya = navigationShapes || project.hasProperty('navigationYuushya')
+def navigationYuushyaVersion = (findProperty('navigationYuushyaVersion') ?: (navigationShapes || navigationLongRange ? '2.3.0' : '2.2.3')).toString()
+def navigationYuushyaArtifact = ['2.2.3': '3geNR8Br', '2.3.0': '4fDihvYF'][navigationYuushyaVersion]
+if (project.hasProperty('navigationYuushyaVersion') && (!navigationYuushya || !navigationYuushyaArtifact)) {
+    throw new GradleException('navigationYuushyaVersion requires a Yuushya trial with 2.2.3 or 2.3.0')
 }
-if (navigationYuushyaBaseline && !navigationYuushya) {
-    throw new GradleException('navigationYuushyaBaseline requires navigationYuushya')
+def navigationYuushyaBaseline = project.hasProperty('navigationYuushyaBaseline')
+if (navigationYuushya && !navigationStairs && !navigationShapes && !navigationLongRange) {
+    throw new GradleException('navigationYuushya requires navigationStairs, navigationShapes or navigationLongRange')
+}
+if (navigationYuushyaBaseline && (!navigationYuushya || !navigationStairs)) {
+    throw new GradleException('navigationYuushyaBaseline requires navigationYuushya and navigationStairs')
 }
 def navigationStairFloor = project.hasProperty('navigationStairFloor')
         ? findProperty('navigationStairFloor').toString() : 'stone'
@@ -89,13 +95,13 @@ if (project.hasProperty('navigationStairFloor') && !navigationStairs) {
 def navigationDiagnostic = navigationReference || navigationDropMatrix || navigationDropChanges || navigationDropShapes || navigationLifecycle
         || navigationDropSurfaces || navigationDropContext || navigationRoomLifecycle
         || navigationQualification || navigationChunks || navigationDoors || navigationRaid || navigationScaledRoutes
-        || navigationArrival || navigationRetarget || navigationStairs || navigationLongRange
+        || navigationArrival || navigationRetarget || navigationStairs || navigationShapes || navigationLongRange
 def navigationVerification = navigationRegression || navigationDiagnostic || navigationMultiRoomLoad || navigationLoadSize != null
 def selectedTestGroups = [backpackGameTests, barrierGroupRulesGameTests, navigationLoadSize != null,
                           navigationMultiRoomLoad, navigationRegression, navigationReference, navigationDropMatrix, navigationDropChanges, navigationDropShapes, navigationLifecycle,
                           navigationDropSurfaces, navigationDropContext, navigationRoomLifecycle,
                           navigationQualification, navigationChunks, navigationDoors, navigationRaid, navigationScaledRoutes,
-                          navigationArrival, navigationRetarget, navigationStairs, navigationLongRange,
+                          navigationArrival, navigationRetarget, navigationStairs, navigationShapes, navigationLongRange,
                           project.hasProperty('forceEndGameTests')]
 if (selectedTestGroups.count { it } > 1) {
     throw new GradleException('Choose exactly one GameTest namespace group')
@@ -118,6 +124,7 @@ try {
     throw new GradleException('navigationSeed must be a signed 64-bit integer')
 }
 def navigationScenario = navigationStairs ? 'stairs'
+        : navigationShapes ? 'shapes'
         : navigationLongRange ? 'long-range'
         : navigationRetarget ? 'retarget'
         : navigationArrival ? 'arrival'
@@ -138,6 +145,7 @@ def navigationScenario = navigationStairs ? 'stairs'
         : navigationMultiRoomLoad ? 'multi'
         : navigationLoadSize ?: 'regression'
 def navigationHolder = navigationStairs ? 'codpattern_navigation_stairs'
+        : navigationShapes ? 'codpattern_navigation_shapes'
         : navigationLongRange ? 'codpattern_navigation_long_range'
         : navigationRetarget ? 'codpattern_navigation_retarget'
         : navigationArrival ? 'codpattern_navigation_arrival'
@@ -159,6 +167,8 @@ def navigationHolder = navigationStairs ? 'codpattern_navigation_stairs'
 def navigationResultsDirectory = file(findProperty('navigationResultsDirectory')
         ?: "build/verification/navigation/${navigationEngine}-${navigationScenario}-${navigationSeedText}"
                 + (navigationStairs && navigationStairFloor != 'stone' ? "-${navigationStairFloor}" : '')
+                + (navigationLongRange && navigationYuushya ? '-yuushya' : '')
+                + (navigationYuushya && navigationYuushyaVersion != '2.2.3' ? "-${navigationYuushyaVersion}" : '')
                 + (navigationLoadTargetMotion == 'after-deadline' ? '' : "-${navigationLoadTargetMotion}"))
 def navigationComplexCatalog = new groovy.json.JsonSlurper().parse(file('gradle/navigation-complex-window-catalog.json'))
 def navigationComplexScenario = navigationDropContext ? 'drop-context' : navigationScenario
@@ -218,6 +228,7 @@ minecraft {
             property 'codpattern.zombies.navigationLoadTargetMotion', navigationLoadTargetMotion
             property 'codpattern.zombies.navigationStairFloor', navigationStairFloor
             property 'codpattern.zombies.navigationYuushya', navigationYuushya.toString()
+            if (navigationYuushya) property 'codpattern.zombies.navigationYuushyaVersion', navigationYuushyaVersion
             property 'codpattern.zombies.navigationYuushyaBaseline', navigationYuushyaBaseline.toString()
             property 'codpattern.zombies.navigationChunkStartsMissing', navigationChunkStartsMissing.toString()
             property 'codpattern.zombies.navigationChunkTargetMovesMissing', navigationChunkTargetMovesMissing.toString()
@@ -297,13 +308,16 @@ tasks.register('syncZombiesDeployGameTestClasses', Sync) {
         dependsOn tasks.named('testClasses')
         from sourceSets.test.output.classesDirs
         include 'com/cdp/codpattern/app/zombies/deploy/**'
-        if (navigationLongRange || navigationRetarget) {
+        if (navigationLongRange || navigationRetarget || navigationShapes) {
             include 'com/cdp/codpattern/app/zombies/gametest/ZombiesNavigationTestWave*'
         }
         if (navigationRetarget) {
             include 'com/cdp/codpattern/app/zombies/gametest/ZombiesNavigationPursuitGameTests*'
         } else if (navigationLongRange) {
             include 'com/cdp/codpattern/app/zombies/gametest/ZombiesNavigationLongRange*'
+            include 'com/cdp/codpattern/app/zombies/gametest/ZombiesNavigationShapeChecks*'
+        } else if (navigationShapes) {
+            include 'com/cdp/codpattern/app/zombies/gametest/ZombiesNavigationShape*'
         } else if (navigationArrival) {
             include 'com/cdp/codpattern/app/zombies/service/navigation/ZombiesNavigationPassageGameTests*'
         }
@@ -333,7 +347,7 @@ tasks.matching { it.name == 'runGameTestServer' }.configureEach {
             worldProperties.setProperty('level-name', 'world')
             propertiesFile.withOutputStream { worldProperties.store(it, 'Isolated navigation GameTest world; actual world settings are verified on ServerStartedEvent.') }
             new File(navigationResultsDirectory, 'requested-server.properties').bytes = propertiesFile.bytes
-            def navigationSources = navigationRetarget || navigationArrival || navigationLongRange
+            def navigationSources = navigationRetarget || navigationArrival || navigationLongRange || navigationShapes
                     ? sourceSets.main.allJava + sourceSets.test.allJava : sourceSets.main.allJava
             def expected = navigationRegression || navigationDiagnostic ? navigationSources.files.findAll {
                 it.getText('UTF-8').contains('@GameTestHolder("' + navigationHolder + '")')
@@ -373,6 +387,7 @@ tasks.matching { it.name == 'runGameTestServer' }.configureEach {
                           targetMotionPolicy: navigationLoadTargetMotion,
                           stairFloorMaterial: navigationStairs ? navigationStairFloor : null,
                           yuushyaTrial: navigationYuushya, yuushyaBaseline: navigationYuushyaBaseline,
+                          yuushyaVersion: navigationYuushya ? navigationYuushyaVersion : null,
                           jfrEnabled: project.hasProperty('navigationJfr')]
             new File(navigationResultsDirectory, 'launch-environment.json').setText(
                     groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(launch)), 'UTF-8')
@@ -438,6 +453,7 @@ tasks.register('archiveNavigationGameTestResult') {
                       targetMotionPolicy: navigationLoadTargetMotion,
                       stairFloorMaterial: navigationStairs ? navigationStairFloor : null,
                       yuushyaTrial: navigationYuushya, yuushyaBaseline: navigationYuushyaBaseline,
+                      yuushyaVersion: navigationYuushya ? navigationYuushyaVersion : null,
                       worldDifficulty: navigationDifficulty,
                       expectedTests: expected, executedTests: executed, passedTests: executed == null ? null : executed - failed,
                       failedTests: failed, failureNames: failureNames, processExitCode: processExit,
@@ -497,7 +513,7 @@ repositories {
 
 dependencies {
     if (navigationYuushya) {
-        runtimeOnly fg.deobf('maven.modrinth:yuushya-townscape:3geNR8Br')
+        runtimeOnly fg.deobf("maven.modrinth:yuushya-townscape:${navigationYuushyaArtifact}")
         runtimeOnly fg.deobf('maven.modrinth:architectury-api:1MKTLiiG')
     }
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"

@@ -24,6 +24,7 @@ final class PursuitSearchOrder {
 
         boolean coarseFirst() { return this == ASCENT || this == MULTI_LEVEL; }
         boolean longRange() { return this == MULTI_LEVEL || this == HORIZONTAL; }
+        boolean surveysStairs() { return this == MULTI_LEVEL || this == DESCENT; }
     }
 
     static boolean spansFloors(double rise) { return Math.abs(rise) >= 2 * TILE_SIZE; }
@@ -37,6 +38,24 @@ final class PursuitSearchOrder {
         if (rise < -3) return Mode.DESCENT;
         if (horizontal(start, target) >= 3 * TILE_SIZE) return Mode.HORIZONTAL;
         return Mode.LOCAL;
+    }
+
+    /** Keep a fractional lane across successive cells in a short, level corridor.
+     * Each step is a suggestion and has to clear the ordinary connection proof. */
+    static Vec3 alongCorridor(Vec3 feet, Vec3 target, boolean guided) {
+        if (Math.abs(feet.y - target.y) > NavigationTuning.EPSILON) return null;
+        boolean centredX = feet.x == Math.floor(feet.x) + .5;
+        boolean centredZ = feet.z == Math.floor(feet.z) + .5;
+        // At a junction, let the detailed search find the guide's entrance.
+        // Inside an offset lane, slight lateral differences can prevent an
+        // exact match with every recorded step. Try this mob's own line.
+        if (guided && centredX && centredZ) return null;
+        double dx = target.x - feet.x, dz = target.z - feet.z;
+        if (Math.abs(dx) > 1.5 && Math.abs(dz) <= .5 && centredX)
+            return feet.add(Math.signum(dx), 0, 0);
+        if (Math.abs(dz) > 1.5 && Math.abs(dx) <= .5 && centredZ)
+            return feet.add(0, 0, Math.signum(dz));
+        return null;
     }
 
     static double horizontal(Vec3 from, Vec3 to) {
@@ -69,7 +88,8 @@ final class PursuitSearchOrder {
     }
 
     private final Vec3 start, target;
-    private final boolean nearProjection, sameFloor;
+    private final boolean nearProjection;
+    private final Mode mode;
     private final double directBudget;
     private final AxisLimit west = new AxisLimit(), east = new AxisLimit(), north = new AxisLimit(), south = new AxisLimit();
     private Vec3 opening, landing, entrance;
@@ -86,18 +106,33 @@ final class PursuitSearchOrder {
     PursuitSearchOrder(Vec3 start, Vec3 target) {
         this.start = start;
         this.target = target;
-        sameFloor = !spansFloors(target.y - start.y);
+        mode = mode(start, target);
         nearProjection = horizontal(start, target) <= 4 * TILE_SIZE;
         // Ordinary walls should still get a close-fitting detour. Prefer the
         // sparse grid only after a tile of extra travel or a long crossing.
         directBudget = Math.min(start.distanceTo(target) + TILE_SIZE, 8 * TILE_SIZE);
     }
 
+    // A half-step at the lip of a stair leaves little room for the next mob.
+    // Try centre-to-centre steps here first. The regular deferred scan keeps
+    // narrow exits and drops available if the suggested descent is blocked.
+    boolean prefersStairCentres(Vec3 feet) {
+        if (mode != Mode.DESCENT || entrance == null || feet.y <= target.y + SAME_LEVEL) return false;
+        return feet.y < start.y - SAME_LEVEL || horizontal(feet, entrance) <= 3;
+    }
+
     // Called once per enqueue. Only proved positions update the four limits.
     // Store the result on the queue entry so later discoveries cannot change
     // the ordering of elements already in the tree.
     int enqueueBand(Vec3 feet) {
-        if (sameFloor) {
+        if (mode == Mode.DESCENT) {
+            // An earlier detailed scan may already have cached a fractional
+            // exit. Let the walk to the lip compete with that half step until
+            // the mob can make a full block of progress towards the goal.
+            if (entrance != null && ++focusedEntries > MAX_FOCUSED_ENTRIES) entrance = null;
+            return (int) Math.ceil(Math.abs(feet.y - target.y) - Math.abs(start.y - target.y));
+        }
+        if (mode == Mode.HORIZONTAL) {
             boolean corridor = onCorridor(start, feet);
             return corridor || nearDirectLine(feet) || feet.distanceToSqr(target) < FINAL_RADIUS_SQUARED ? 0 : 1;
         }
@@ -174,12 +209,14 @@ final class PursuitSearchOrder {
     // Only a proved walk off the flight can start a new leg. Moving
     // towards the horizontal projection of the player earns no height gain.
     double landingGain(TraversalEdge incoming) {
-        if (sameFloor || incoming == null || incoming.action() != TraversalEdge.Action.WALK) return 0;
+        if (mode != Mode.MULTI_LEVEL || incoming == null || incoming.action() != TraversalEdge.Action.WALK) return 0;
         return Math.abs(start.y - target.y) - Math.abs(incoming.to().feet().y - target.y);
     }
 
     double score(Vec3 feet, double cost, int band) {
-        if (sameFloor) return cost + (nearDirectLine(feet) ? 1 : DIRECTION_WEIGHT) * feet.distanceTo(target);
+        if (mode == Mode.DESCENT)
+            return cost + DIRECTION_WEIGHT * feet.distanceTo(band == 0 && entrance != null ? entrance : target);
+        if (mode == Mode.HORIZONTAL) return cost + (nearDirectLine(feet) ? 1 : DIRECTION_WEIGHT) * feet.distanceTo(target);
         if (entrance != null && Math.abs(start.y - feet.y) < SAME_LEVEL)
             return cost + DIRECTION_WEIGHT * horizontal(feet, entrance);
         if (band % BANDS_PER_LEVEL != 0) {
@@ -206,7 +243,8 @@ final class PursuitSearchOrder {
      * at the end of a run and near the target. A rejected probe falls back at once.
      */
     Vec3 continuation(TraversalEdge incoming) {
-        if (incoming == null) return null;
+        // A short descent must keep its side exits at each step.
+        if (!mode.longRange() || incoming == null) return null;
         Vec3 at = incoming.to().feet();
         if (at.distanceToSqr(target) < FINAL_RADIUS_SQUARED
                 || entrance != null && at.distanceToSqr(entrance) < FINAL_RADIUS_SQUARED) return null;
@@ -216,16 +254,16 @@ final class PursuitSearchOrder {
         if (incoming.action() != TraversalEdge.Action.WALK) return null;
         // Diagonal runs across a broad floor can be long too.
         double lengthSquared = step.lengthSqr();
-        if (lengthSquared != 1 && (sameFloor || lengthSquared != 2)) return null;
+        if (lengthSquared != 1 && (mode == Mode.HORIZONTAL || lengthSquared != 2)) return null;
         // Keep all exits around the starting point. The first flight can be just
         // behind the mob, on the other side of a short railing.
         boolean intermediate = onLanding(at);
         Vec3 origin = intermediate ? landing : start;
-        int radius = sameFloor ? TILE_SIZE : LANDING_RADIUS;
+        int radius = mode == Mode.HORIZONTAL ? TILE_SIZE : LANDING_RADIUS;
         if (at.distanceToSqr(origin) <= radius * radius || nearOpening(at)) return null;
         double axis = step.x != 0 ? at.x - origin.x : at.z - origin.z;
         if (onGrid(axis)) return null;
-        if (sameFloor) return nearDirectLine(at) ? null : at.add(step);
+        if (mode == Mode.HORIZONTAL) return nearDirectLine(at) ? null : at.add(step);
         boolean onDestinationFloor = Math.abs(at.y - target.y) <= SAME_LEVEL;
         if (!onDestinationFloor && (Math.abs(at.y - origin.y) > SAME_LEVEL
                 || Math.round(Math.abs(axis)) % (TILE_SIZE / 2) == 0)) return null;

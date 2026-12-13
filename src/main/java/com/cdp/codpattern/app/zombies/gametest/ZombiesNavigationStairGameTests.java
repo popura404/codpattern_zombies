@@ -19,6 +19,7 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
@@ -185,17 +186,21 @@ public final class ZombiesNavigationStairGameTests {
         });
     }
 
-    @GameTest(setupTicks = 20, template = "zombies_navigation", batch = "navigation_stair_execution", timeoutTicks = 610)
+    private static final int HALF_STAIR_SETUP = 160;
+    private static final int HALF_STAIR_DEADLINE = 600;
+    private static final int HALF_STAIR_TIMEOUT = HALF_STAIR_SETUP + HALF_STAIR_DEADLINE + 10;
+
+    @GameTest(setupTicks = 20, template = "zombies_navigation", batch = "navigation_stair_execution", timeoutTicks = HALF_STAIR_TIMEOUT)
     public static void layeredControllerPhysicallyLeavesLowerHalfOfStair(GameTestHelper helper) {
         physicalHalfStair(helper, false, false);
     }
 
-    @GameTest(setupTicks = 20, template = "zombies_navigation", batch = "navigation_stair_execution", timeoutTicks = 610)
+    @GameTest(setupTicks = 20, template = "zombies_navigation", batch = "navigation_stair_execution", timeoutTicks = HALF_STAIR_TIMEOUT)
     public static void lowerHalfStairAscentFitsUnderTwoBlockCeiling(GameTestHelper helper) {
         physicalHalfStair(helper, true, false);
     }
 
-    @GameTest(setupTicks = 20, template = "zombies_navigation", batch = "navigation_stair_execution", timeoutTicks = 610)
+    @GameTest(setupTicks = 20, template = "zombies_navigation", batch = "navigation_stair_execution", timeoutTicks = HALF_STAIR_TIMEOUT)
     public static void layeredControllerDescendsToOffCentreLowerHalfStair(GameTestHelper helper) {
         physicalHalfStair(helper, false, true);
     }
@@ -212,10 +217,32 @@ public final class ZombiesNavigationStairGameTests {
         if (lowRoof) for (int x = 4; x <= 19; x++) for (int z = 4; z <= 10; z++) {
             helper.setBlock(new BlockPos(x, 4, z), Blocks.STONE);
         }
+        BlockPos spawn = descending ? new BlockPos(15, 2, 7) : new BlockPos(5, 1, 7);
+        BlockPos pos = helper.absolutePos(spawn);
+        helper.onEachTick(new Runnable() {
+            private Runnable observation;
+
+            @Override public void run() {
+                if (observation == null) {
+                    // A placed structure can still be waiting for its entities to load.
+                    if (!helper.getLevel().isPositionEntityTicking(pos)
+                            || !helper.getLevel().areEntitiesLoaded(ChunkPos.asLong(pos))) {
+                        helper.assertTrue(helper.getTick() < HALF_STAIR_SETUP, "half-stair spawn not ready at " + pos);
+                        return;
+                    }
+                    observation = startHalfStair(helper, lowRoof, descending, spawn);
+                }
+                observation.run();
+            }
+        });
+    }
+
+    private static Runnable startHalfStair(GameTestHelper helper, boolean lowRoof, boolean descending, BlockPos spawn) {
+        long start = helper.getTick();
         Vec3 lower = new Vec3(6.15, 1.5, 7.5), upper = new Vec3(15.5, 2, 7.5);
         var fixture = new ZombiesNavigationGameTests.Fixture(helper, descending ? lower : upper);
         try {
-            Mob mob = fixture.spawn("zombie", descending ? new BlockPos(15, 2, 7) : new BlockPos(5, 1, 7));
+            Mob mob = fixture.spawn("zombie", spawn);
             Vec3 feet = helper.absoluteVec(descending ? upper : lower);
             // Initial placement only. No test callback moves, pushes, jumps, or teleports the entity.
             mob.moveTo(feet.x, feet.y, feet.z, 0, 0);
@@ -227,7 +254,7 @@ public final class ZombiesNavigationStairGameTests {
             double roofY = helper.absoluteVec(new Vec3(0, 4, 0)).y;
             Vec3[] previous = {feet};
             boolean[] preciseVertical = {false}, finished = {false};
-            helper.onEachTick(() -> {
+            return () -> {
                 if (finished[0]) return;
                 try {
                     helper.assertTrue(mob.isAlive() && helper.getLevel().getEntity(original) == mob,
@@ -253,7 +280,7 @@ public final class ZombiesNavigationStairGameTests {
                         finished[0] = true;
                         fixture.close();
                         helper.succeed();
-                    } else if (helper.getTick() >= 600) {
+                    } else if (helper.getTick() - start >= HALF_STAIR_DEADLINE) {
                         helper.fail("layered controller did not physically traverse the stair half; position=" + mob.position()
                                 + ", descending=" + descending + ", lowRoof=" + lowRoof
                                 + ", preciseVertical=" + preciseVertical[0] + ", runtime=" + runtime.describe(mob));
@@ -263,7 +290,7 @@ public final class ZombiesNavigationStairGameTests {
                     fixture.close();
                     throw failure;
                 }
-            });
+            };
         } catch (RuntimeException | Error failure) {
             fixture.close();
             throw failure;
@@ -425,8 +452,8 @@ public final class ZombiesNavigationStairGameTests {
 
     private static Block yuushyaFullCube() { return yuushyaBlock("white_worn_concrete"); }
 
-    private static Block yuushyaBlock(String path) {
-        ResourceLocation id = new ResourceLocation("yuushya", path);
+    static Block yuushyaBlock(String path) {
+        ResourceLocation id = ResourceLocation.fromNamespaceAndPath("yuushya", path);
         if (!YUUSHYA_TRIAL || !ForgeRegistries.BLOCKS.containsKey(id)) {
             throw new AssertionError("The optional trial requires a genuinely registered Yuushya block: " + id);
         }
@@ -444,7 +471,7 @@ public final class ZombiesNavigationStairGameTests {
         return report;
     }
 
-    private static BlockState propertyValue(BlockState state, String name, String value) {
+    static BlockState propertyValue(BlockState state, String name, String value) {
         Property<?> property = state.getBlock().getStateDefinition().getProperty(name);
         if (property == null) throw new AssertionError("Actual registered state lacks expected property " + name + ": " + state);
         return propertyValue(state, property, value);
@@ -471,8 +498,9 @@ public final class ZombiesNavigationStairGameTests {
 
     private static void verifyYuushyaStates(GameTestHelper helper, BlockPos pos) {
         List<java.util.Map<String, Object>> observations = new ArrayList<>();
-        helper.assertTrue("2.2.3".equals(yuushyaReport().get("version")),
-                "this integration comparison must run the pinned real Yuushya 2.2.3 release");
+        String requested = System.getProperty("codpattern.zombies.navigationYuushyaVersion", "2.2.3");
+        helper.assertTrue(requested.equals(yuushyaReport().get("version")),
+                "this integration comparison requires the pinned Yuushya " + requested + " release");
         for (String facing : List.of("north", "east", "south", "west")) {
             BlockState cube = propertyValue(yuushyaFullCube().defaultBlockState(), "facing", facing);
             helper.assertTrue(Block.isShapeFullBlock(yuushyaShape(helper, cube, pos)),

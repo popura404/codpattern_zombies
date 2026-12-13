@@ -264,7 +264,7 @@ public final class ZombiesNavigationGameTests {
                                 "the wolf must enter recovery after an actual stall observation window");
                         targetMovedTick[0] = tick;
                         wolf.getRandom().setSeed(1701L);
-                        fixture.player.moveTo(wolf.getX() + 3.0D, wolf.getY(), wolf.getZ(), 0.0F, 0.0F);
+                        placeVisibleLeapTarget(helper, wolf, fixture.player);
                     }
                     return;
                 }
@@ -287,8 +287,7 @@ public final class ZombiesNavigationGameTests {
                 helper.assertTrue(tick - targetMovedTick[0] <= 100L,
                         "the wolf must use the new native leap opportunity after bounded recovery handoff");
                 // Keep a visible target in vanilla leap range; do not start or tick any goal manually.
-                fixture.player.moveTo(wolf.getX() + 3.0D,
-                        helper.absolutePos(new BlockPos(0, 1, 0)).getY(), wolf.getZ(), 0.0F, 0.0F);
+                placeVisibleLeapTarget(helper, wolf, fixture.player);
             } catch (RuntimeException | Error failure) {
                 ZombiesNavigationTestTiming.finish(helper, false);
                 fixture.close();
@@ -301,6 +300,17 @@ public final class ZombiesNavigationGameTests {
             fixture.close();
             ZombiesNavigationTestTiming.fail(helper, detail);
         });
+    }
+
+    private static void placeVisibleLeapTarget(GameTestHelper helper, Wolf wolf, ServerPlayer player) {
+        // A late native leap can take the chase all the way to the wall at x=21.
+        // Follow the same lane in reverse before the three-block lead leaves the room.
+        BlockPos floor = helper.absolutePos(new BlockPos(0, 1, 0));
+        double x = wolf.getX() - floor.getX();
+        boolean east = x < 5.0D || x <= 17.0D && player.getX() >= wolf.getX();
+        player.moveTo(wolf.getX() + (east ? 3.0D : -3.0D), floor.getY(), wolf.getZ(), 0.0F, 0.0F);
+        helper.assertTrue(!player.isInWall() && wolf.hasLineOfSight(player),
+                "native leap fixture must keep the survivor visible inside the room");
     }
 
     @GameTest(setupTicks = 20, template = TEMPLATE, batch = BATCH, timeoutTicks = 420)

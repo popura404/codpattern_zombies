@@ -167,7 +167,13 @@ public final class ZombiesGroundNavigationService {
 
     public record ProgressSnapshot(long lastProgressGameTime, long lastEngagementGameTime,
                                    long actionGraceUntilGameTime, int recoveryAttempts,
-                                   long planningWaitUntilGameTime, String planningReason, boolean geometricFailure) {
+                                   long planningWaitUntilGameTime, String planningReason, boolean geometricFailure,
+                                   long passageWaitTicks) {
+        public ProgressSnapshot(long progress, long engagement, long grace, int attempts,
+                                long waitingUntil, String reason, boolean geometricFailure) {
+            this(progress, engagement, grace, attempts, waitingUntil, reason, geometricFailure, 0);
+        }
+
         public ProgressSnapshot(long progress, long engagement, long grace, int attempts) {
             this(progress, engagement, grace, attempts, 0, "LEGACY", true);
         }

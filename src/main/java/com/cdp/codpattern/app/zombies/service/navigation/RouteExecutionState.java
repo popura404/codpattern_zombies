@@ -22,6 +22,8 @@ public final class RouteExecutionState {
     private UUID passageTarget;
     private long passageGraceUntil;
     private long frontMovedAt = Long.MIN_VALUE;
+    private boolean queued;
+    private long holdProgress = Long.MIN_VALUE, lastHoldTick = Long.MIN_VALUE, heldTicks;
     long dropProofRevision = Long.MIN_VALUE;
     double previousY, closest = Double.POSITIVE_INFINITY;
     double furthestCommandProjection;
@@ -37,12 +39,35 @@ public final class RouteExecutionState {
     public boolean committedDrop() { return phase == Phase.JUMP || phase == Phase.FALL || phase == Phase.LAND; }
     /** Carry the original movement time through a queue. Waiting cannot renew it, even in a cycle. */
     boolean yieldTo(long now, UUID target, RouteExecutionState ahead, long peerProgress) {
-        long movement = target.equals(ahead.passageTarget) ? Math.max(peerProgress, ahead.frontMovedAt) : peerProgress;
+        long movement = peerProgress;
+        if (ahead.frontMovedAt > movement && target.equals(ahead.passageTarget)
+                && (ahead.queued || PassagePolicy.samePreciseOpening(this, ahead))) movement = ahead.frontMovedAt;
+        return waitForTraffic(now, target, movement);
+    }
+
+    boolean waitForTraffic(long now, UUID target, long movement) {
         if (movement <= now - PASSAGE_TICKS) return false;
+        queued = true;
         frontMovedAt = movement;
         passageTarget = target;
         passageGraceUntil = now + PASSAGE_TICKS;
         return true;
+    }
+
+    // Only count actual HOLD commands inside the existing traffic window.
+    // Do not give movement credit or let this time travel along the queue.
+    void recordHold(long now, UUID target, long lastProgress) {
+        if (!queued || now <= lastProgress || now <= lastHoldTick || now >= passageGraceUntil(target)) return;
+        if (holdProgress != lastProgress) {
+            holdProgress = lastProgress;
+            heldTicks = 0;
+        }
+        lastHoldTick = now;
+        heldTicks++;
+    }
+
+    long heldTicks(UUID target, long lastProgress) {
+        return target != null && target.equals(passageTarget) && holdProgress == lastProgress ? heldTicks : 0;
     }
 
     // At a merge, a stream of different leaders can pass the same
@@ -56,10 +81,23 @@ public final class RouteExecutionState {
         return target != null && target.equals(passageTarget) ? passageGraceUntil : 0;
     }
 
-    boolean leaveQueue() {
-        boolean wasQueued = frontMovedAt != Long.MIN_VALUE;
+    /** An occupied opening still needs clearance when its leader is stationary. */
+    void waitForSpace() {
+        queued = true;
         frontMovedAt = Long.MIN_VALUE;
+    }
+
+    // Resume from this position once. Followers at the same entrance can
+    // still observe the original movement time until the edge changes.
+    boolean resumeAfterQueue() {
+        boolean wasQueued = queued;
+        queued = false;
         return wasQueued;
+    }
+
+    boolean leaveQueue() {
+        frontMovedAt = Long.MIN_VALUE;
+        return resumeAfterQueue();
     }
     void resetDropJump() {
         dropJump = null; jumpOffset = Vec3.ZERO;
@@ -89,6 +127,11 @@ public final class RouteExecutionState {
     TraversalEdge nextEdge() {
         return plan == null || edgeIndex + 1 >= plan.edges().size() ? null : plan.edges().get(edgeIndex + 1);
     }
+    boolean aligningLongRoute() {
+        TraversalEdge current = edge();
+        return current != null && PursuitPolicy.longApproach(plan.edges().size())
+                && (current.action() == TraversalEdge.Action.PRECISE_MOVE || PassagePolicy.preciseExit(current, nextEdge()));
+    }
     void usePlan(RoutePlan next) {
         RoutePlan.Retention retained = next.retain();
         clearRoute(next.targetId());
@@ -108,6 +151,8 @@ public final class RouteExecutionState {
         if (continuingTarget == null || !continuingTarget.equals(passageTarget)) {
             passageTarget = null;
             passageGraceUntil = 0;
+            holdProgress = lastHoldTick = Long.MIN_VALUE;
+            heldTicks = 0;
         }
         if (planRetention != null) { planRetention.close(); planRetention = null; }
         edgeIndex = 0; path = null; edgeKey = null; phase = Phase.WAIT;

@@ -25,7 +25,7 @@ final class RouteHints {
     private final Hint[] recent = new Hint[CAPACITY];
     private int cursor;
 
-    private record Hint(Vec3 start, Leg leg, Vec3 goal, long expires, boolean descending) { }
+    private record Hint(Vec3 start, Leg leg, Vec3 goal, long expires, boolean descending, double goalRadiusSq) { }
 
     /**
      * Built one step at a time while refining a route. Ordinary approaches use a
@@ -40,6 +40,19 @@ final class RouteHints {
         Trail() { this(0); }
         Trail(int routeLength) { this(routeLength, false); }
         Trail(int routeLength, boolean intermediate) { split = intermediate || routeLength > MAX_STEPS; }
+
+        // Early handoffs can expose only the outward part of a long trip.
+        // A full wave can still be approaching the first handoff while its
+        // leader climbs and returns. Budget the unrecorded straight-line
+        // remainder too, within the existing limit of one complete ring.
+        private int lifetimeSteps(Vec3 goal) {
+            if (!split || legs.isEmpty()) return 0;
+            int fullLegs = legs.size() - 1;
+            var last = legs.get(fullLegs).destinations;
+            int known = fullLegs * LEG_STEPS + last.size();
+            Vec3 end = last.get(last.size() - 1);
+            return (int) Math.min(CAPACITY * LEG_STEPS, known + Math.ceil(end.distanceTo(goal)));
+        }
 
         void append(TraversalEdge edge) {
             // A drop or a door is a break in the walk, not in the trail.
@@ -133,16 +146,16 @@ final class RouteHints {
     }
 
     void remember(Vec3 start, Trail trail, Vec3 goal, long tick) {
-        if (trail == null || PursuitSearchOrder.mode(start, goal) == PursuitSearchOrder.Mode.LOCAL) return;
+        if (trail == null) return;
         trail.published = true;
         // A crowded stairwell can put the tail several legs behind the leader.
         // Keep the sections together for the expected trip, never extending
         // expiry on use. This clock only controls selection of coordinates.
-        long expires = tick + LIFETIME;
-        if (trail.split) {
-            for (Leg leg : trail.legs) expires += TICKS_PER_STEP * leg.destinations.size();
-        }
+        long expires = tick + LIFETIME + TICKS_PER_STEP * trail.lifetimeSteps(goal);
         boolean descending = goal.y < start.y;
+        // Short approaches converge on a single opening. A different nearby
+        // destination can be behind its other wall.
+        double radiusSq = PursuitSearchOrder.mode(start, goal) == PursuitSearchOrder.Mode.LOCAL ? 1 : RADIUS * RADIUS;
         for (int i = 0; i < trail.legs.size(); i++) {
             Leg leg = trail.legs.get(i);
             // The final recorded section can itself be an intermediate
@@ -150,7 +163,7 @@ final class RouteHints {
             Vec3 end = leg.destinations.get(leg.destinations.size() - 1);
             if (leg.split && !end.equals(goal)) leg.handoff = end;
             Vec3 legStart = i == 0 ? start : leg.first;
-            recent[cursor] = new Hint(legStart, leg, goal, expires, descending);
+            recent[cursor] = new Hint(legStart, leg, goal, expires, descending, radiusSq);
             cursor = (cursor + 1) % CAPACITY;
         }
     }
@@ -173,7 +186,7 @@ final class RouteHints {
             if (end != null && (start.distanceToSqr(end) <= JOIN_AHEAD * JOIN_AHEAD
                     || Math.abs(end.y - goal.y) > Math.abs(start.y - goal.y) + .5)) continue;
             double goalDrift = goal.distanceToSqr(hint.goal);
-            if (goalDrift > RADIUS * RADIUS) continue;
+            if (goalDrift > hint.goalRadiusSq) continue;
             double originDrift = start.distanceToSqr(hint.start);
             if (Math.abs(start.y - hint.start.y) > 3) originDrift = Double.POSITIVE_INFINITY;
             if (hint.leg.split || originDrift > RADIUS * RADIUS)
@@ -224,15 +237,20 @@ final class RouteHints {
 
         boolean prefers(Vec3 feet, TraversalEdge incoming) {
             if (!contains(feet)) return false;
-            // A follower already ahead need not reverse height to rejoin.
-            return incoming == null || forward(feet.y - incoming.from().feet().y);
+            // Do not reverse height merely to join a trail. A proved step
+            // following the trail itself can cross either side of a ridge.
+            if (incoming == null || forward(feet.y - incoming.from().feet().y)) return true;
+            int previous = leg.index.getOrDefault(incoming.from().feet(), -1);
+            return previous >= first && feet.equals(leg.destinations.get(previous));
         }
 
         Vec3 next(Vec3 feet) {
             int index = leg.index.getOrDefault(feet, -1);
             if (index < first || leg.needsScan.get(index)) return null;
             Vec3 step = leg.destinations.get(index);
-            return forward(step.y - feet.y) && feet.distanceToSqr(step) <= 1.5 * 1.5 ? step : null;
+            // Step order is authoritative here. The full approach may climb
+            // even though this particular step leads down from a low obstacle.
+            return feet.distanceToSqr(step) <= 1.5 * 1.5 ? step : null;
         }
 
         double estimate(Vec3 feet, Vec3 goal) {

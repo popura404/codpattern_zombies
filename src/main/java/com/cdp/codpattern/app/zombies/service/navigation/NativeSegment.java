@@ -2,6 +2,8 @@ package com.cdp.codpattern.app.zombies.service.navigation;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.control.MoveControl;
 import net.minecraft.world.entity.ai.navigation.PathNavigation;
 import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.Path;
@@ -13,6 +15,10 @@ import java.util.List;
 /** Adapts a validated edge to vanilla movement. Cursor completion never proves arrival. */
 final class NativeSegment {
     private static final double APPROACH = .8;
+    // Current motion plus roughly half a tick of residual ground motion
+    // while the next turn is being checked. This affects aim only.
+    private static final double STEERING_LOOKAHEAD = 1.5;
+    private static final double LANE_LOOKAHEAD = .125;
 
     private NativeSegment() { }
 
@@ -27,6 +33,44 @@ final class NativeSegment {
             return Math.abs(position.x - end.x) < APPROACH && Math.abs(position.z - end.z) < APPROACH
                     && Math.abs(position.y - end.y) < APPROACH;
         return position.distanceToSqr(end) < APPROACH * APPROACH;
+    }
+
+    /**
+     * Vanilla MOVE_TO requests a jump when the highest shape in the feet cell is
+     * above the soles. That also fires beside a wall occupying just part of the
+     * cell. Steer using the standard forward input on these proved ground moves.
+     * The entity still handles acceleration, step height and collision itself.
+     */
+    static void steerPrecise(Mob mob, TraversalEdge edge) {
+        Vec3 feet = edge.to().feet();
+        MoveControl control = mob.getMoveControl();
+        if (control.getClass() != MoveControl.class || !mob.onGround()
+                || Math.abs(feet.y - mob.getY()) > mob.maxUpStep() + TraversalValidator.EPSILON) {
+            control.setWantedPosition(feet.x, feet.y, feet.z, 1.15);
+            return;
+        }
+        // Aim from the predicted position. At a narrow entrance even
+        // one tick of coasting during a handoff can spoil alignment.
+        Vec3 drift = mob.getDeltaMovement();
+        double dx = feet.x - mob.getX() - STEERING_LOOKAHEAD * drift.x;
+        double dz = feet.z - mob.getZ() - STEERING_LOOKAHEAD * drift.z;
+        // Steer towards a nearby point on a straight segment. Aiming a
+        // whole block ahead can turn a lateral push at the entrance into
+        // repeated contact with the wall before the mob can correct it.
+        Vec3 from = edge.from().feet();
+        if (from.y == feet.y) {
+            if (from.z == feet.z) dx = aimAlong(dx, feet.x - from.x);
+            if (from.x == feet.x) dz = aimAlong(dz, feet.z - from.z);
+        }
+        mob.setYRot((float) Math.toDegrees(Math.atan2(dz, dx)) - 90);
+        control.strafe(1, 0);
+    }
+
+    /** From the predicted position, aim along the segment, never beyond either endpoint. */
+    static double aimAlong(double remaining, double span) {
+        if (span > 0 && remaining > LANE_LOOKAHEAD) return Math.max(LANE_LOOKAHEAD, remaining - span);
+        if (span < 0 && remaining < -LANE_LOOKAHEAD) return Math.min(-LANE_LOOKAHEAD, remaining - span);
+        return remaining;
     }
 
     /** Called only when replacing a command, never on successive ticks of a live segment. */

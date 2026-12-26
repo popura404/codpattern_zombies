@@ -10,8 +10,7 @@ import com.cdp.codpattern.app.match.management.MapManagementService;
 import com.cdp.codpattern.app.match.model.RoomId;
 import com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService;
 import com.cdp.codpattern.app.zombies.bootstrap.ZombiesItemRegister;
-import com.cdp.codpattern.app.zombies.deploy.ZombiesDeployDraft;
-import com.cdp.codpattern.app.zombies.deploy.ZombiesDeployToolService;
+import com.phasetranscrystal.fpsmatch.common.service.MapCreationService;
 import com.cdp.codpattern.compat.fpsmatch.data.CodMapPersistence;
 import com.cdp.codpattern.compat.fpsmatch.data.zombies.ZombiesMapData;
 import com.cdp.codpattern.config.storage.ServerMapStorage;
@@ -67,8 +66,8 @@ public final class ZombiesEndTeleportGameTests {
 
             var deploy = new ItemStack(ZombiesItemRegister.ZOMBIES_DEPLOY_TOOL.get());
             admin.setItemInHand(InteractionHand.MAIN_HAND, deploy);
-            var created = ZombiesDeployToolService.instance().createMap(admin, deploy, ZombiesDeployDraft.empty()
-                    .withMapDraft(prefix + "-tool", BlockPos.ZERO, new BlockPos(4, 4, 4)));
+            var created = MapCreationService.instance().createMap(admin, "zombies",
+                    prefix + "-tool", BlockPos.ZERO, new BlockPos(4, 4, 4));
             helper.assertTrue(created.success(), "Zombies deployment succeeds: " + created.code());
             var toolMap = (ZombiesMap) core.getMapByTypeWithName("zombies", prefix + "-tool").orElseThrow();
             maps.add(toolMap);
@@ -77,8 +76,8 @@ public final class ZombiesEndTeleportGameTests {
             helper.assertTrue(toolMap.matchEndTeleportPoint().orElseThrow().equals(first), "later defaults do not overwrite maps");
 
             var source = server.createCommandSourceStack().withPermission(4);
-            var createdWithLatestDefault = ZombiesDeployToolService.instance().createMap(admin, deploy, ZombiesDeployDraft.empty()
-                    .withMapDraft(prefix + "-latest-default", BlockPos.ZERO, new BlockPos(4, 4, 4)));
+            var createdWithLatestDefault = MapCreationService.instance().createMap(admin, "zombies",
+                    prefix + "-latest-default", BlockPos.ZERO, new BlockPos(4, 4, 4));
             helper.assertTrue(createdWithLatestDefault.success(), "second Zombies deployment succeeds: " + createdWithLatestDefault.code());
             var latestDefaultMap = (ZombiesMap) core.getMapByTypeWithName("zombies", prefix + "-latest-default").orElseThrow();
             maps.add(latestDefaultMap);

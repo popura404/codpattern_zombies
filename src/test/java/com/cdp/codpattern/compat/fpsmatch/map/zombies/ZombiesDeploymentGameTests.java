@@ -11,6 +11,9 @@ import com.cdp.codpattern.app.match.management.EndTeleportService;
 import com.cdp.codpattern.app.match.model.RoomId;
 import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
 import com.cdp.codpattern.app.zombies.bootstrap.ZombiesItemRegister;
+import com.cdp.codpattern.app.zombies.deploy.*;
+import com.phasetranscrystal.fpsmatch.common.item.zombies.ZombiesDeployTool;
+import com.phasetranscrystal.fpsmatch.common.item.tool.ToolInteractionHit;
 import com.cdp.codpattern.compat.fpsmatch.data.zombies.ZombiesMapData.MapData;
 import com.cdp.codpattern.config.storage.ServerMapStorage;
 import com.google.gson.JsonParser;
@@ -171,11 +174,62 @@ public final class ZombiesDeploymentGameTests {
                         actual.objects().weaponWalls().size()==1, "published runtime equals persisted");
                 DeploymentAccess.close(editor,a);
                 DeploymentAccess.close(other,b);
-                level.removePlayerImmediately(editor, Entity.RemovalReason.DISCARDED);
-                helper.succeed();
+                exerciseDedicatedTool(helper,editor,room,p);
             } catch (java.io.IOException failure) {
                 throw new IllegalStateException(failure);
             }
+        });
+    }
+
+    private static void exerciseDedicatedTool(GameTestHelper helper, ServerPlayer editor, RoomId room, BlockPos pos) {
+        var stack = editor.getMainHandItem();
+        stack.getOrCreateTag().putString("old-extra","keep");
+        var service = ZombiesDeployToolService.instance();
+        var draft = new ZombiesDeployDraft(room.mapName(), ZombiesDeployFieldSchema.WEAPON_WALL,
+                0,ZombiesDeployFieldSchema.PROFILE_MVP3,Map.of());
+        service.snapshot(editor,stack,draft,"","ok","");
+        var staged = service.setField(editor,stack,draft,"facing","south");
+        helper.assertTrue(staged.success(),"stage rotation " + staged.code());
+        var answer = new AtomicReference<ZombiesDeployServiceResult<ZombiesDeploySnapshot>>();
+        var queued = service.submit(editor, stack, ZombiesDeployTool.getDraft(stack),false,answer::set);
+        helper.assertTrue(queued.code().equals("queued") && !queued.success() && service.pending(editor),
+                "bound tool uses receipt " + queued.code());
+        helper.runAfterDelay(7, () -> {
+            var saved = answer.get();
+            helper.assertTrue(saved!=null && saved.success() && !service.pending(editor),
+                    "dedicated tool receipt " + (saved == null ? "none" : saved.code()));
+            helper.assertTrue(helper.getLevel().getBlockState(pos).getValue(BlockStateProperties.HORIZONTAL_FACING)==Direction.SOUTH,
+                    "dedicated tool rotates owned facility");
+            helper.assertTrue(stack.getTag().getString("old-extra").equals("keep"),"legacy tool NBT");
+            var result = service.submit(editor,stack,draft.withMapDraft("fake",BlockPos.ZERO,new BlockPos(3,3,3)),
+                    true, ignored -> {});
+            helper.assertTrue(!result.success() && result.code().equals("capture"), "forged corners rejected");
+            var bridge = com.cdp.codpattern.app.zombies.ZombiesModeModule.INSTANCE.deploymentTool();
+            var first = pos.offset(-2,0,-2);
+            var second = pos.offset(2,3,2);
+            for (var corner : List.of(first,second)) {
+                helper.getLevel().setBlockAndUpdate(corner,Blocks.STONE.defaultBlockState());
+                helper.getLevel().setBlockAndUpdate(corner.above(),Blocks.AIR.defaultBlockState());
+                helper.getLevel().setBlockAndUpdate(corner.above(2),Blocks.AIR.defaultBlockState());
+                editor.moveTo(corner.getX()+.5,corner.getY()+1,corner.getZ()+.5,0,90);
+                var captured = bridge.capture(editor,stack,ToolInteractionHit.fromClicked(corner,Direction.UP),
+                        first.equals(corner));
+                helper.assertTrue(corner.equals(captured),"authoritative corner");
+            }
+            var name = "Z-Created-" + UUID.randomUUID().toString().substring(0,6);
+            var request = ZombiesDeployDraft.empty().withMapDraft(name,first,second);
+            answer.set(null);
+            var creating = service.submit(editor,stack,request,true,answer::set);
+            helper.assertTrue(creating.code().equals("queued"),"bound creation " + creating.code());
+            helper.runAfterDelay(8,() -> {
+                var receipt = answer.get();
+                helper.assertTrue(receipt != null && receipt.success() &&
+                        FPSMCore.getInstance().getMapByTypeWithName("zombies",name).isPresent(),
+                        "map created through host queue " + (receipt == null ? "none" : receipt.code()));
+                service.clear(editor);
+                helper.getLevel().removePlayerImmediately(editor, Entity.RemovalReason.DISCARDED);
+                helper.succeed();
+            });
         });
     }
 }

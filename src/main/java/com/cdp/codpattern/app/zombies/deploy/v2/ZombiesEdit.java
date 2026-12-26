@@ -9,7 +9,6 @@ import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
 import com.cdp.codpattern.app.zombies.deploy.ZombiesDeployToolService;
 import com.cdp.codpattern.app.zombies.map.ZombiesMapSnapshot;
 import com.cdp.codpattern.app.zombies.validation.*;
-import com.cdp.codpattern.compat.fpsmatch.data.zombies.ZombiesDefinitionPolicy;
 import com.cdp.codpattern.compat.fpsmatch.data.zombies.ZombiesMapData.MapData;
 import com.cdp.codpattern.config.storage.StorageFiles;
 import com.cdp.codpattern.config.zombies.ZombiesBarrierGroupsConfig;
@@ -88,7 +87,9 @@ enum ZombiesEdit implements DeploymentWriter, DeploymentValidator {
     }
 
     private static float angle(JsonObject row, String key) {
-        return row.has(key) ? row.get(key).getAsFloat() : 0;
+        float value = row.has(key) ? row.get(key).getAsFloat() : 0;
+        if (key.equals("pitch")) return net.minecraft.util.Mth.clamp(value, -90f, 90f);
+        return Math.abs(value) <= 360 ? value : net.minecraft.util.Mth.wrapDegrees(value);
     }
 
     private static void set(JsonObject row, String key, BlockPos point) {
@@ -100,7 +101,7 @@ enum ZombiesEdit implements DeploymentWriter, DeploymentValidator {
 
     @Override public Prepared prepare(Base base, Candidate result) {
         var persisted = base.persisted().deepCopy();
-        ZombiesDefinitionPolicy.INSTANCE.accept(persisted);
+        // Registration has already validated the source document. Reconstruct only its native projection.
         var canonical = MapDefinitionCodec.encode(MapData.CODEC, MapDefinitionCodec.decode(MapData.CODEC, persisted));
         if (!canonical.equals(base.runtime()) || !base.elements().equals(read(canonical, base.revision())))
             throw new IllegalArgumentException("Zombies definition changed");
@@ -123,10 +124,12 @@ enum ZombiesEdit implements DeploymentWriter, DeploymentValidator {
                 if (output.isEmpty()) persisted.remove(layer.id()); else persisted.add(layer.id(), output.get(0));
             } else persisted.add(layer.id(), output);
         }
-        ZombiesDefinitionPolicy.INSTANCE.accept(persisted);
+        // Verify hidden identities, too. The host validates our full persisted document before publication.
+        var ids = new HashSet<String>();
+        for (var window : records(persisted, "windows")) check(ids, window.get("objectId").getAsString());
+        for (var item : result.elements()) check(ids, item.id());
         var data = MapDefinitionCodec.decode(MapData.CODEC, persisted);
         var runtime = MapDefinitionCodec.encode(MapData.CODEC, data);
-        read(runtime, base.revision()); // includes hidden window IDs
         return new Prepared(persisted, runtime);
     }
 

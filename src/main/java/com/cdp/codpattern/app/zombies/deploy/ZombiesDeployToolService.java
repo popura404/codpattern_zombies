@@ -91,7 +91,7 @@ public final class ZombiesDeployToolService {
         if (pending(player)) return ZombiesDeployServiceResult.failure("queued",TOOL_KEY+"pending",null);
         var bridge = ZombiesModeModule.INSTANCE.deploymentTool();
         if (bridge == null || stack != player.getMainHandItem() || !(stack.getItem() instanceof ZombiesDeployTool)
-                || !player.isAlive() || !player.hasPermissions(2))
+                || !player.isAlive() || !player.hasPermissions(2) || draft == null)
             return ZombiesDeployServiceResult.failure("denied",TOOL_KEY+"failed",null);
         if (!create) return saveDraft(player,stack,draft,reply);
         return enqueue(player,stack,draft,true,reply,done -> bridge.create(player,stack,draft,done));
@@ -255,6 +255,8 @@ public final class ZombiesDeployToolService {
             ItemStack stack,
             ZombiesDeployDraft request
     ) {
+        if (ZombiesModeModule.INSTANCE.deploymentTool() != null)
+            return submit(player,stack,request,false,ignored -> {});
         return saveDraft(player,stack,request,ignored -> {});
     }
 
@@ -579,6 +581,8 @@ public final class ZombiesDeployToolService {
             ItemStack stack,
             ZombiesDeployDraft request
     ) {
+        if (ZombiesModeModule.INSTANCE.deploymentTool() != null)
+            return submit(player,stack,request,true,ignored -> {});
         ZombiesDeployDraft draft = normalizeDraft(player, stack, request);
         MapCreationService.Result created = MapCreationService.instance().createMap(
                 player,

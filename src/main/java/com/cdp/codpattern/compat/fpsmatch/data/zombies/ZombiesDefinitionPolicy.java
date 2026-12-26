@@ -20,6 +20,9 @@ public final class ZombiesDefinitionPolicy implements MapStorageRegistration.Def
 
     @Override
     public void accept(JsonObject json) {
+        if (json.has("schemaVersion")) integer(json.get("schemaVersion"));
+        if (json.has("gameType") && !json.getAsJsonPrimitive("gameType").isString())
+            throw new IllegalArgumentException("Invalid game type");
         var data = MapDefinitionCodec.decode(MapData.CODEC, json);
         if (!"zombies".equals(data.gameType()) || data.schemaVersion() != 1 ||
                 ResourceLocation.tryParse(data.levelName()) == null)
@@ -32,7 +35,11 @@ public final class ZombiesDefinitionPolicy implements MapStorageRegistration.Def
             if (input.size() != records(encoded, field).size())
                 throw new IllegalArgumentException("Unreadable Zombies collection " + field);
             for (var row : input) {
-                if (ResourceLocation.tryParse(row.get("dimension").getAsString()) == null)
+                if (!field.equals("initialSpawns") && (!row.getAsJsonPrimitive("objectId").isString()
+                        || row.get("objectId").getAsString().isBlank()))
+                    throw new IllegalArgumentException("Invalid objectId in " + field);
+                if (!row.getAsJsonPrimitive("dimension").isString()
+                        || ResourceLocation.tryParse(row.get("dimension").getAsString()) == null)
                     throw new IllegalArgumentException("Invalid dimension in " + field);
                 for (String position : List.of("pos", "areaFrom", "areaTo", "interactionPos"))
                     if (row.has(position)) position(row.get(position));

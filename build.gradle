@@ -212,8 +212,6 @@ minecraft {
         }
 
         gameTestServer {
-            // Forge's launch module graph must include the JDK random service providers.
-            jvmArgs '--add-modules=jdk.random'
             workingDirectory gameTestRunDirectory
             property 'codpattern.test.workspace', project.projectDir.absolutePath
             property 'codpattern.test.results', (findProperty('barrierGroupRulesResultsPath') ?: 'build/verification/barrier-group-rules/forge-results.txt').toString()
@@ -498,13 +496,23 @@ tasks.register('auditNavigationComplexMspt') {
     }
 }
 
-def host = file(findProperty('codpatternJar') ?: "../outputs/CDP-deployment-c7b2252/candidate/codpattern-${codpattern_version}.jar")
+def baselineTests = project.hasProperty('baselineGameTests')
+def baselineSha256 = '270c9c2499151e9486e51a025f6feed9781f83bf827a23d7d0165a6388937713'
+def baselineSha512 = '062a60d8fe95ae743243fe49b219aedb31f80ec9402f5f57db93b178d43f9ca34ad84f6e57fe9a3c07d0aaa05db59f9ab0786b1398c0c1ad2664d69969c45dc2'
+def baselineJar = file(findProperty('baselineJar') ?: '../outputs/deployment-api-qa/baseline/codpattern-0.11.0b.jar')
+if (baselineTests) {
+    if (gradle.startParameter.taskNames != ['runGameTestServer'])
+        throw new GradleException('The original host is only a GameTest fixture')
+    sourceSets.main.java.exclude '**/deploy/v2/**'
+    sourceSets.test.java.exclude '**/ZombiesDeploymentGameTests.java', '**/ZombiesEndTeleportGameTests.java'
+}
+def host = baselineTests ? baselineJar : file(findProperty('codpatternJar') ?: "../outputs/CDP-deployment-c7b2252/candidate/codpattern-${codpattern_version}.jar")
 if (!host.isFile()) throw new GradleException("Supply -PcodpatternJar=<CodPattern ${codpattern_version} distribution JAR>")
 new java.util.jar.JarFile(host).withCloseable { jar ->
     def attrs = jar.manifest?.mainAttributes
     if (attrs?.getValue('Specification-Title') != 'codpattern' ||
             attrs.getValue('Implementation-Version') != codpattern_version ||
-            !jar.getEntry('com/cdp/codpattern/app/match/deployment/api/DeploymentProvider.class') ||
+            (!baselineTests && !jar.getEntry('com/cdp/codpattern/app/match/deployment/api/DeploymentProvider.class')) ||
             !jar.getEntry('META-INF/jarjar/metadata.json'))
         throw new GradleException("Expected the complete CodPattern ${codpattern_version} deployment distribution: ${host}")
 }
@@ -515,9 +523,9 @@ def hash = { algorithm ->
     }
     digest.digest().encodeHex().toString()
 }
-if (hash('SHA-256') != codpattern_sha256 || hash('SHA-512') != codpattern_sha512)
+if (hash('SHA-256') != (baselineTests ? baselineSha256 : codpattern_sha256) || hash('SHA-512') != (baselineTests ? baselineSha512 : codpattern_sha512))
     throw new GradleException("CodPattern distribution does not match the pinned SHA-256 and SHA-512: ${host}")
-def hostCoordinate = "${codpattern_version}-${codpattern_sha256}"
+def hostCoordinate = "${codpattern_version}-${baselineTests ? baselineSha256 : codpattern_sha256}"
 repositories {
     ivy {
         name = 'localCodPattern'
@@ -850,7 +858,7 @@ tasks.named('check').configure {
 // Prove that the loader and the complete legacy implementation still link to the original host.
 tasks.register('compileZombiesBaseline', JavaCompile) {
     group = 'verification'
-    def original = file(findProperty('baselineJar') ?: '../outputs/deployment-api-qa/baseline/codpattern-0.11.0b.jar')
+    def original = baselineJar
     source = sourceSets.main.java.matching { exclude '**/deploy/v2/**' }
     classpath = sourceSets.main.compileClasspath.filter { !it.name.startsWith('codpattern-') } + files(original)
     destinationDirectory.set(layout.buildDirectory.dir('verification/baseline/classes'))
@@ -858,8 +866,8 @@ tasks.register('compileZombiesBaseline', JavaCompile) {
     options.encoding = 'UTF-8'
     doFirst {
         def digest = { String algorithm -> java.security.MessageDigest.getInstance(algorithm).digest(original.bytes).encodeHex().toString() }
-        if (digest('SHA-256') != '270c9c2499151e9486e51a025f6feed9781f83bf827a23d7d0165a6388937713'
-                || digest('SHA-512') != '062a60d8fe95ae743243fe49b219aedb31f80ec9402f5f57db93b178d43f9ca34ad84f6e57fe9a3c07d0aaa05db59f9ab0786b1398c0c1ad2664d69969c45dc2')
+        if (digest('SHA-256') != baselineSha256
+                || digest('SHA-512') != baselineSha512)
             throw new GradleException('Unexpected original CodPattern jar')
     }
 }

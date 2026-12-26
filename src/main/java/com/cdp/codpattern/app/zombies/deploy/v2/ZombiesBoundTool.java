@@ -57,23 +57,48 @@ enum ZombiesBoundTool implements ZombiesToolBridge {
         var request = new DeploymentCreation("zombies",draft.draftMapName().trim(),selected.first(),selected.second(),null,null);
         String error = request.validate();
         if (!error.isEmpty()) return error;
-        var handle = DeploymentAccess.open(player,TOOL,InteractionHand.MAIN_HAND);
-        if (handle.isEmpty()) return "denied";
-        var result = DeploymentAccess.create(player,handle.get(),UUID.randomUUID(),request,receipt -> {
-            if (receipt.success()) corners.remove(player);
-            done.accept(status(receipt));
-        });
-        return status(result);
+        return withTool(player, done, (handle, complete) ->
+                status(DeploymentAccess.create(player,handle,UUID.randomUUID(),request,receipt -> {
+                    if (receipt.success()) corners.remove(player);
+                    complete.accept(status(receipt));
+                })));
     }
 
     private String status(DeploymentResult result) { return result.success() ? "" : result.error(); }
 
     @Override public String save(ServerPlayer player, ZombiesMap map, String revision, ZombiesMapObjects objects,
                                  List<Integer> survivorIndices, Consumer<String> done) {
-        var handle = DeploymentAccess.open(player,TOOL,InteractionHand.MAIN_HAND);
-        if (handle.isEmpty()) return "denied";
+        return withTool(player,done,(handle,complete) ->
+                commit(player,map,revision,objects,survivorIndices,handle,complete));
+    }
+
+    private static void close(ServerPlayer player, DeploymentAccess.Handle handle) {
+        try { DeploymentAccess.close(player,handle); }
+        catch (SecurityException expired) { /* Tool was already replaced. */ }
+    }
+
+    private static String withTool(ServerPlayer player, Consumer<String> done,
+            java.util.function.BiFunction<DeploymentAccess.Handle, Consumer<String>, String> action) {
+        var handle = DeploymentAccess.open(player,TOOL,InteractionHand.MAIN_HAND).orElse(null);
+        if (handle == null) return "denied";
+        boolean queued = false;
+        try {
+            String status = action.apply(handle,result -> {
+                close(player,handle);
+                done.accept(result);
+            });
+            queued = "queued".equals(status);
+            return status;
+        } finally {
+            if (!queued) close(player,handle);
+        }
+    }
+
+    private String commit(ServerPlayer player, ZombiesMap map, String revision, ZombiesMapObjects objects,
+                          List<Integer> survivorIndices, DeploymentAccess.Handle handle, Consumer<String> done) {
+        if (objects.barriers().stream().anyMatch(b -> !b.blocksPlayersOnly())) return "invalid_target";
         var room = RoomId.of("zombies",map.getMapName());
-        var view = DeploymentAccess.read(player,handle.get(),room);
+        var view = DeploymentAccess.read(player,handle,room);
         if (!view.blocked().isEmpty()) return view.blocked();
         if (!view.revision().equals(revision)) return "stale";
         var source = ZombiesMapData.mapToData(map);
@@ -107,7 +132,7 @@ enum ZombiesBoundTool implements ZombiesToolBridge {
             if (!next.layer().equals(old.layer())) return "invalid_target";
             if (!old.anchors().equals(next.anchors())) {
                 var moved = new Element(old.id(),old.layer(),old.scope(),next.anchors(),old.yaw(),old.pitch(),old.fields());
-                edits.add(position(player,handle.get(),room,old,moved));
+                edits.add(position(player,handle,room,old,moved));
             }
             if (!old.fields().equals(next.fields()))
                 edits.add(simple(Action.EDIT,key,new Element(old.id(),old.layer(),old.scope(),next.anchors(),
@@ -119,9 +144,9 @@ enum ZombiesBoundTool implements ZombiesToolBridge {
                 if (chunk != null && chunk.getBlockState(pos).isAir()) edits.add(simple(Action.REPAIR,key,null));
             }
         }
-        for (Element added : elements.values()) edits.add(position(player,handle.get(),room,null,added));
+        for (Element added : elements.values()) edits.add(position(player,handle,room,null,added));
         var data = new DeploymentDelta(room,revision,view.fingerprint(),null,edits);
-        return status(DeploymentAccess.save(player,handle.get(),UUID.randomUUID(),data,receipt -> done.accept(status(receipt))));
+        return status(DeploymentAccess.save(player,handle,UUID.randomUUID(),data,receipt -> done.accept(status(receipt))));
     }
 
     private static Edit simple(Action action, Key key, Element value) {

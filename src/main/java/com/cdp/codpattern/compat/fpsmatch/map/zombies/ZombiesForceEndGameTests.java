@@ -102,7 +102,16 @@ public final class ZombiesForceEndGameTests {
             var draft = com.cdp.codpattern.app.zombies.deploy.ZombiesDeployDraft.empty()
                     .withMapDraft(name, BlockPos.ZERO, new BlockPos(8, 8, 8));
             var result = com.cdp.codpattern.app.zombies.deploy.ZombiesDeployToolService.instance().createMap(player, deploy, draft);
-            helper.assertTrue(result.success(), "dedicated Zombies deployment still creates maps: " + result.code());
+            if (com.cdp.codpattern.app.zombies.ZombiesModeModule.INSTANCE.deploymentTool() == null) {
+                helper.assertTrue(result.success(), "original dedicated deployment creates a map: " + result.code());
+            } else {
+                // Live host creation with two verified hits is covered by ZombiesDeploymentGameTests.
+                helper.assertTrue(!result.success() && !Files.exists(folder),
+                        "candidate dedicated deployment requires observed corners");
+                var setup = com.phasetranscrystal.fpsmatch.common.service.MapCreationService.instance()
+                        .createMap(player, "zombies", name, BlockPos.ZERO, new BlockPos(8, 8, 8));
+                helper.assertTrue(setup.success(), "trusted registration: " + setup.code());
+            }
             helper.assertTrue(core.getMapByTypeWithName("zombies", name).isPresent() && Files.isDirectory(folder),
                     "deployment persists the addon map");
             helper.assertTrue(MapManagementService.modes(server).stream().map(row -> row.id()).toList()

@@ -20,12 +20,19 @@ public final class ClientZombiesStateGrowthCompatTest {
     }
 
     public static void main(String[] args) {
+        com.cdp.codpattern.client.ClientMatchState.setRoomContext(snapshot(Map.of()).roomKey());
         missingGrowthKeysUseDefaults();
         growthKeysReadFromPlayerValues();
         activeZombieIdsReadFromPlayerValues();
         survivorStatusReadsRoomRosterRuntimeValues();
         roomTeammatesExcludeSelfAndLeftPlayers();
         resultRowsSortByScoreKillsBarriersDeathsThenName();
+        ClientModeRuntimeState.update(snapshot(Map.of()));
+        require(ClientZombiesState.snapshotForRoom("").isEmpty(), "lobby must not inherit a previous snapshot");
+        require(ClientZombiesState.snapshotForRoom(RoomId.of("zombies", "other").encode()).isEmpty(),
+                "an uninitialized room must not inherit a newer snapshot");
+        require(ClientZombiesState.snapshotForRoom(RoomId.of("tdm", "growth").encode()).isEmpty(),
+                "no zombie HUD even when another mode has the same name");
     }
 
     private static void missingGrowthKeysUseDefaults() {

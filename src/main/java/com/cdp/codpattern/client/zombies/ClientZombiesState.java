@@ -28,24 +28,12 @@ public final class ClientZombiesState {
     }
 
     public static Optional<ModeRuntimeStateSnapshot> snapshot() {
-        Optional<ModeRuntimeStateSnapshot> latest = latestZombiesSnapshot();
-        try {
-            String roomKey = ClientMatchState.roomContextName();
-            Optional<ModeRuntimeStateSnapshot> current = ClientModeRuntimeState.snapshot(roomKey)
-                    .filter(snapshot -> isZombiesRoom(snapshot.roomKey()));
-            if (current.isPresent()) {
-                return current;
-            }
-        } catch (ExceptionInInitializerError | NoClassDefFoundError ignored) {
-            // Pure Java compatibility tests can exercise cached runtime snapshots without bootstrapping Minecraft client state.
-        }
-        return latest;
+        return snapshotForRoom(ClientMatchState.roomContextName());
     }
 
-    private static Optional<ModeRuntimeStateSnapshot> latestZombiesSnapshot() {
-        return ClientModeRuntimeState.snapshots().values().stream()
-                .filter(snapshot -> isZombiesRoom(snapshot.roomKey()))
-                .max(Comparator.comparingLong(ModeRuntimeStateSnapshot::revision));
+    static Optional<ModeRuntimeStateSnapshot> snapshotForRoom(String roomKey) {
+        if (!isZombiesRoom(roomKey)) return Optional.empty();
+        return ClientModeRuntimeState.snapshot(roomKey).filter(snapshot -> roomKey.equals(snapshot.roomKey()));
     }
 
     public static boolean shouldRenderHud() {

@@ -60,6 +60,7 @@
     "hud.codpattern.zombies.phase.victory": "勝利",
     "hud.codpattern.zombies.phase.failed": "失敗",
     "hud.codpattern.zombies.phase.ending": "結算中",
+    "hud.codpattern.zombies.remaining": "剩餘",
     "hud.codpattern.zombies.leaderboard.title": "本局積分",
     "hud.codpattern.zombies.result.page_index": "%s/%s",
     "hud.codpattern.zombies.result.title.victory": "勝利",

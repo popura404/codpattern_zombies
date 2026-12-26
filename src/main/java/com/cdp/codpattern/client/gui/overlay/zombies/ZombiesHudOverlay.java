@@ -141,12 +141,15 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
             renderTopStats(graphics, font, screenWidth);
         }
         List<ZombiesSodaHudLayout.Bounds> occupied = new ArrayList<>();
-        renderScoreLeaderboard(graphics, font, screenWidth, screenHeight, occupied);
+        com.cdp.codpattern.client.gui.minimap.MinimapClient.visibleBounds(screenHeight).ifPresent(bounds ->
+                occupied.add(new ZombiesSodaHudLayout.Bounds(bounds.x(), bounds.y(), bounds.right(), bounds.bottom())));
         renderRoomTeammateStatus(graphics, font, screenWidth, screenHeight, occupied);
+        renderScoreLeaderboard(graphics, font, screenWidth, screenHeight, occupied);
         renderPhaseNotice(graphics, font, screenWidth, screenHeight);
         renderInteractionPrompt(graphics, font, screenWidth, screenHeight, occupied);
         renderPlayerStatus(graphics, font, screenWidth, screenHeight, occupied);
         renderHeldWeaponPanel(graphics, font, screenWidth, screenHeight, occupied);
+        ZombiesLiveHud.renderThrowables(graphics, font, screenWidth, screenHeight, occupied);
         ZombiesSodaHudOverlay.render(graphics, screenWidth, screenHeight, occupied);
     }
 
@@ -161,7 +164,7 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
         graphics.drawString(font, wave, -font.width(wave), 0, TEXT_WAVE_DARK_RED, true);
         graphics.pose().popPose();
 
-        String label = "剩余";
+        String label = Component.translatable("hud.codpattern.zombies.remaining").getString();
         String value = "：" + Math.max(0, ClientZombiesState.zombiesLeft());
         int y = top + Math.round(font.lineHeight * WAVE_NUMBER_SCALE) + 4;
         int x = right - font.width(label) - font.width(value);
@@ -178,14 +181,20 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
         int x = LEADERBOARD_LEFT;
         int y = screenHeight >= 500 ? 82 : 60;
         int width = LEADERBOARD_ROW_WIDTH;
-        if (x + width >= screenWidth || y >= screenHeight - 40) {
+        int limit = screenHeight - 50;
+        for (var bounds : occupied) {
+            if (bounds.left() >= x + width) continue;
+            if (bounds.top() <= y) y = Math.max(y, bounds.bottom() + 6);
+            else limit = Math.min(limit, bounds.top() - 4);
+        }
+        if (x + width >= screenWidth || y + font.lineHeight + 4 + LEADERBOARD_ROW_HEIGHT > limit) {
             return;
         }
 
         String title = Component.translatable("hud.codpattern.zombies.leaderboard.title").getString();
         graphics.drawString(font, fit(font, title, width), x, y, TEXT_ACCENT, true);
         int rowY = y + font.lineHeight + 4;
-        int maxRows = Math.min(rows.size(), Math.max(0, (screenHeight - rowY - 8) / (LEADERBOARD_ROW_HEIGHT + LEADERBOARD_ROW_GAP)));
+        int maxRows = Math.min(rows.size(), Math.max(0, (limit - rowY) / (LEADERBOARD_ROW_HEIGHT + LEADERBOARD_ROW_GAP)));
         for (int i = 0; i < maxRows; i++) {
             renderScoreLeaderboardRow(graphics, font, x, rowY + i * (LEADERBOARD_ROW_HEIGHT + LEADERBOARD_ROW_GAP),
                     width, LEADERBOARD_ROW_HEIGHT, i, rows.get(i));
@@ -300,8 +309,11 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
         int contentHeight = teammateRowContentHeight(font);
         int rowHeight = contentHeight + TEAMMATE_ROW_GAP;
         int listBottomY = localAvatarY - TEAMMATE_STATUS_BOTTOM_GAP;
+        int top = occupied.stream().mapToInt(ZombiesSodaHudLayout.Bounds::bottom).max().orElse(0) + 2;
+        int capacity = (listBottomY - top) / rowHeight;
+        if (teammates.size() > capacity && capacity > 0) teammates = teammates.subList(0, capacity);
         int rowY = listBottomY - teammates.size() * rowHeight;
-        if (rowY < 2) {
+        if (rowY < top) {
             return;
         }
 

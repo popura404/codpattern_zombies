@@ -306,6 +306,13 @@ final class ZombiesRoomHandleFactory {
             Map<String, ModePlayerValue> playerValues = new LinkedHashMap<>();
             if (viewer != null) {
                 playerValues.putAll(map.playerStateService().playerValues(viewer.getUUID()));
+                if (map.hasSurvivor(viewer.getUUID()) && map.runtimeState().phase().isRoundRunning()
+                        && viewer.serverLevel() == map.getServerLevel()) {
+                    var area = map.getMapArea().getBlockInclusiveAABB();
+                    playerValues.put(ZombiesRuntimeStateKeys.MINIMAP_ARENA, ModePlayerValue.ofString(
+                            viewer.serverLevel().dimension().location() + "," + (int) area.minX + ","
+                                    + (int) area.minZ + "," + (int) area.maxX + "," + (int) area.maxZ));
+                }
             }
             playerValues.put(
                     ZombiesRuntimeStateKeys.PLAYER_POWER_ENABLED,

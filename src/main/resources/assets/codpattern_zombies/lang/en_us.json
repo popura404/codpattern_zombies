@@ -60,6 +60,7 @@
     "hud.codpattern.zombies.phase.victory": "Victory",
     "hud.codpattern.zombies.phase.failed": "Failed",
     "hud.codpattern.zombies.phase.ending": "Ending",
+    "hud.codpattern.zombies.remaining": "Remaining",
     "hud.codpattern.zombies.leaderboard.title": "Match Score",
     "hud.codpattern.zombies.result.page_index": "%s/%s",
     "hud.codpattern.zombies.result.title.victory": "Victory",

@@ -668,6 +668,10 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
         super.leave(player);
         if (survivorPlayers().isEmpty() && runtimeState.phase().isRoundRunning()) {
             resetGame();
+        } else if ((runtimeState.phase() == ZombiesGamePhase.WAITING || runtimeState.phase() == ZombiesGamePhase.START_VOTE)
+                && getMapTeams().getJoinedPlayersWithSpec().isEmpty()) {
+            // Waiting-room admission already acquired a generation and a host lease.
+            termination().finishNormally(this);
         }
         markRosterDirty();
     }

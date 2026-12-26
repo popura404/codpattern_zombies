@@ -164,13 +164,19 @@ public final class ZombiesDeploymentGameTests {
 
     @GameTest(template = "empty", batch = "zombies_recovery", timeoutTicks = 300)
     public static void managedFacilityArchiveRecovery(GameTestHelper helper) throws Exception {
+        if ("resume".equals(System.getenv("CDP_ZOMBIES_ARCHIVE_TEST"))) {
+            verifyRestart(helper);
+            return;
+        }
         publishFacility(helper, true);
     }
 
     private static void publishFacility(GameTestHelper helper, boolean recovery) throws Exception {
         var level = helper.getLevel();
         var room = RoomId.of("zombies","Z-Publish-" + UUID.randomUUID().toString().substring(0,6));
-        var p = helper.absolutePos(new BlockPos(1,2,1));
+        // Keep the restart probe outside the empty structure that GameTest clears on each launch.
+        int z = recovery && "stage".equals(System.getenv("CDP_ZOMBIES_ARCHIVE_TEST")) ? 12 : 1;
+        var p = helper.absolutePos(new BlockPos(1,2,z));
         var map = new ZombiesMap(level, room.mapName(), new AreaData(p.offset(-4,-2,-4), p.offset(8,8,8)));
         EndTeleportService.registerAndSaveNew(level.getServer(), map);
         var editor = admin(helper);
@@ -334,6 +340,32 @@ public final class ZombiesDeploymentGameTests {
                 "archive clears the exact owned image " + removed);
     }
 
+    private static final java.nio.file.Path RESTART_PROOF = java.nio.file.Path.of("zombies-archive-test.properties");
+
+    /** Optional two-process test. Only use a disposable GameTest directory and the same host in both runs. */
+    private static void verifyRestart(GameTestHelper helper) throws java.io.IOException {
+        var proof = new java.util.Properties();
+        try (var stream = Files.newInputStream(RESTART_PROOF)) { proof.load(stream); }
+        var storage = ServerMapStorage.get(helper.getLevel().getServer());
+        var room = RoomId.of("zombies", proof.getProperty("room"));
+        var id = UUID.fromString(proof.getProperty("id"));
+        var manifest = java.nio.file.Path.of(proof.getProperty("manifest"));
+        var pos = BlockPos.of(Long.parseLong(proof.getProperty("pos")));
+        helper.assertTrue(manifest.startsWith(storage.paths().metadata().resolve("trash"))
+                        && proof.getProperty("digest").equals(com.cdp.codpattern.config.storage.StorageFiles.digest(manifest)),
+                "restart requires the same verified archive");
+        var source = storage.paths().map(room.gameType(), room.mapName());
+        helper.succeedWhen(() -> {
+            helper.assertTrue(!storage.blocked("zombies")
+                            && !Files.exists(storage.paths().metadata().resolve("management/" + id + ".json"))
+                            && !Files.exists(source)
+                            && FPSMCore.getInstance().getMapByTypeWithName(room.gameType(), room.mapName()).isEmpty()
+                            && helper.getLevel().getBlockState(pos).isAir(),
+                    "restart must complete journal, release hold and clear archived facility");
+            System.out.println("ZOMBIES_ARCHIVE_RESUMED " + id + " " + room + " " + pos);
+        });
+    }
+
     private static void exerciseArchiveRecovery(GameTestHelper helper, ZombiesMap map, RoomId room, BlockPos pos)
             throws java.io.IOException {
         var level = helper.getLevel();
@@ -357,6 +389,19 @@ public final class ZombiesDeploymentGameTests {
                 journal.commit(op);
                 provider.retire(map);
                 helper.assertTrue(level.getBlockState(pos).equals(image), "no world edits before journal recovery");
+                if ("stage".equals(System.getenv("CDP_ZOMBIES_ARCHIVE_TEST"))) {
+                    var proof = new java.util.Properties();
+                    proof.setProperty("room", room.mapName());
+                    proof.setProperty("id", op.id);
+                    proof.setProperty("manifest", archive.resolve("deployment/owned.json").toString());
+                    proof.setProperty("digest", approval.source());
+                    proof.setProperty("pos", Long.toString(pos.asLong()));
+                    try (var stream = Files.newOutputStream(RESTART_PROOF, java.nio.file.StandardOpenOption.CREATE_NEW)) {
+                        proof.store(stream, "Isolated GameTest probe");
+                    }
+                    System.out.println("ZOMBIES_ARCHIVE_STAGED " + op.id + " " + room + " " + pos + " " + image);
+                    return;
+                }
                 // A substituted block after the decision must not be accepted as the old or new image.
                 level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
                 boolean rejected = false;

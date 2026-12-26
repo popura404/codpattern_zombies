@@ -62,6 +62,12 @@ Windows PowerShell：
 
 候选包运行 `./gradlew runGameTestServer -PforceEndGameTests -PgameTestRunDirectory=<新的测试目录>` 检查原生对象、设施提交、重复与过期编辑、专用工具、默认值、强制结束及删除。原始版可用 `./gradlew compileZombiesBaseline` 编译旧实现，用 `./gradlew runGameTestServer -PbaselineGameTests -PgameTestRunDirectory=<另一个新的测试目录>` 单独运行旧工具场景。使用 `-PbaselineJar=<路径>` 提供原始 0.11.0b，双摘要检查见构建脚本。旧包测试输入仅用于 GameTest，发布构建始终使用候选包。
 
+## 房间界面
+
+HUD 只使用当前已加入的僵尸房间快照。服务端在开局倒计时、波次进行和间歇期间，通过已有码流向同维度的本房幸存者附加地图范围。小地图复用主模组的会话与地形缓存，退出、跨维度、结算和离线时撤销本附属的显示请求，不添加实体标记。排行榜为地图与队友栏留出空间。投掷物栏优先使用扩展主包的共享绘制接口，原始主包沿用其内置槽位绘制方法。
+
+静态布局与房间切换检查可执行 `./gradlew runZombiesMvp123CompatSuite runZombiesWeaponHudCompat runZombiesSodaHudCompat`。另需在 1920×1080、GUI 缩放 2 和 3 的联机环境检查切换房间、旁观、重连、结算与退出，分别携带空手、枪械及投掷物确认布局。
+
 ## 地面寻路
 
 [僵尸地面寻路](doc/zombies-navigation.md) 说明跨层追击、拥堵与回收判定、分房间计算预算及 Forge 回归测试。 其中 `-PnavigationLongRange` 覆盖水平 175 格、垂直 100 格、远端楼梯折返、空中连廊和 64 只同波追击。

@@ -131,7 +131,7 @@ public final class ZombiesMapScopedConfigStaticContractCompatTest {
     }
 
     private static String read(Path path) throws IOException {
-        return Files.readString(path);
+        return Files.readString(path).replace("\r\n", "\n");
     }
 
     private static void requireContains(String text, String expected, String message) {

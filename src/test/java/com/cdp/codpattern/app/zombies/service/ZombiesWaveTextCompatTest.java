@@ -267,8 +267,8 @@ public final class ZombiesWaveTextCompatTest {
     private static void mapLifecycleOwnsReloadBroadcastAndCancellationIntegration() throws IOException {
         Path mapPath = Path.of("src/main/java/com/cdp/codpattern/compat/fpsmatch/map/zombies/ZombiesMap.java");
         Path pathsPath = Path.of("src/main/java/com/cdp/codpattern/config/zombies/ZombiesConfigPaths.java");
-        String map = Files.readString(mapPath);
-        String paths = Files.readString(pathsPath);
+        String map = Files.readString(mapPath).replace("\r\n", "\n");
+        String paths = Files.readString(pathsPath).replace("\r\n", "\n");
 
         require(paths.contains("zombiesMapWaveText(MinecraftServer server, String mapName)"),
                 "map-scoped wavetext path API should exist in the addon");

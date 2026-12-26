@@ -17,11 +17,11 @@ public final class ZombiesBoxBlockEntryStaticContractCompatTest {
     }
 
     public static void main(String[] args) throws IOException {
-        String block = Files.readString(BLOCK);
-        String registry = Files.readString(REGISTRY);
-        String bypassContributor = Files.readString(BYPASS_CONTRIBUTOR);
-        String service = Files.readString(SERVICE);
-        String taczInteractWhitelist = Files.readString(TACZ_INTERACT_WHITELIST);
+        String block = Files.readString(BLOCK).replace("\r\n", "\n");
+        String registry = Files.readString(REGISTRY).replace("\r\n", "\n");
+        String bypassContributor = Files.readString(BYPASS_CONTRIBUTOR).replace("\r\n", "\n");
+        String service = Files.readString(SERVICE).replace("\r\n", "\n");
+        String taczInteractWhitelist = Files.readString(TACZ_INTERACT_WHITELIST).replace("\r\n", "\n");
 
         requireContains(block, "public final class ZombiesBoxInteractionBlock extends Block",
                 "box block must be a reusable Block subclass");

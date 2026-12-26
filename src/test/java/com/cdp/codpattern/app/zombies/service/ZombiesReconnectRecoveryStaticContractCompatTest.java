@@ -72,7 +72,7 @@ public final class ZombiesReconnectRecoveryStaticContractCompatTest {
     }
 
     private static String read(Path path) throws IOException {
-        return Files.readString(path);
+        return Files.readString(path).replace("\r\n", "\n");
     }
 
     private static void requireContains(String content, String expected, String message) {

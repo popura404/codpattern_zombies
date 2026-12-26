@@ -78,10 +78,14 @@ public final class FpsmToolCreativeTabStaticContractCompatTest {
         String creativeTabBody = methodBody(itemRegister, "public static void onBuildCreativeModeTabContents");
         requireContains(creativeTabBody, "FPSMCreativeModeTabRegister.CODPATTERN_TOOLS_AND_ITEMS_KEY.equals(event.getTabKey())",
                 "FPSM tools must be added to the COD Pattern tools and items tab");
-        requireContains(creativeTabBody, "event.accept(MAP_CREATOR_TOOL);",
-                "map creator tool must appear in the creative tab");
-        requireContains(creativeTabBody, "event.accept(SPAWN_POINT_TOOL);",
-                "spawn point tool must appear in the creative tab");
+        requireContains(creativeTabBody, "event.accept(MAP_MANAGEMENT_TOOL);",
+                "management tool must appear separately from deployment");
+        requireContains(creativeTabBody, "event.accept(MAP_DEPLOYMENT_TOOL);",
+                "deployment tool must appear separately from management");
+        requireAbsent(creativeTabBody, "event.accept(MAP_CREATOR_TOOL);",
+                "map creator tool remains registered for legacy saves only");
+        requireAbsent(creativeTabBody, "event.accept(SPAWN_POINT_TOOL);",
+                "spawn point tool remains registered for legacy saves only");
         requireAbsent(creativeTabBody, "hasPermissions",
                 "FPSM tools must not be hidden behind the operator-items permission toggle");
 

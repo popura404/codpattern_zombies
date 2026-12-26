@@ -1,6 +1,6 @@
 # COD Pattern Zombies
 
-COD Pattern 的僵尸模式附属模组，独立维护、构建和发布。主模组作为已发布的二进制依赖加载；构建本仓库不需要主模组源码，也不需要同级的 `codPattern` 目录。
+COD Pattern 的僵尸模式附属模组，独立维护、构建和发布。主模组作为独立的二进制依赖加载；构建本仓库不需要主模组源码，也不需要同级的 `codPattern` 目录。
 
 ## 版本与依赖
 
@@ -10,11 +10,11 @@ COD Pattern 的僵尸模式附属模组，独立维护、构建和发布。主�
 | Forge | 构建使用 47.4.0 |
 | Java | JDK 17 |
 | 附属模组 | 0.3.0b，模组 ID 为 `codpattern_zombies` |
-| COD Pattern | 构建使用 0.9.18b |
+| COD Pattern | 构建使用 0.11.0b |
 | TaCZ | 1.1.6 或以上；构建使用已固定的 Curse Maven 文件 |
 | LR Tactical | 可选；编译兼容依赖为 0.3.0 |
 
-主模组通过 Modrinth Maven 坐标 `maven.modrinth:cod-pattern:0.9.18b` 获取，ForgeGradle 为开发环境处理映射。`gradle.properties` 中的 `codpattern_version` 控制构建依赖，`codpattern_version_range` 控制安装时允许的主模组版本范围。当前最低版本为 0.9.18b；升级构建依赖后应重新执行构建和游戏内验证。
+构建使用包含部署 API 的 CodPattern 完整分发包，默认读取 `../outputs/CDP-deployment-4d187e1/candidate/codpattern-0.11.0b.jar`，也可通过 `-PcodpatternJar=/path/to/codpattern-0.11.0b.jar` 指定同一文件。所有 Gradle 命令都支持这个参数。`gradle.properties` 记录主仓提交与 SHA-256、SHA-512。ForgeGradle 先核对 Manifest、API 类、JarJar 元数据和两份摘要，再按含摘要的本地 Ivy 坐标重映射。切换候选时同时更新摘要和提交记录。运行范围为 `[0.11.0b,)`，原始版同版本主包不包含新 API。
 
 ## 独立构建
 
@@ -40,13 +40,13 @@ Windows PowerShell：
 
 在 Minecraft 1.20.1 的 Forge 实例中，将以下文件分别放入 `mods` 目录：
 
-1. COD Pattern 0.9.18b 或更高版本。
+1. COD Pattern 0.11.0b 或更高版本。
 2. TaCZ 1.1.6 或以上的兼容版本。
 3. 本仓库构建的 `codpattern-zombies-0.3.0b.jar`。
 
 客户端与服务器都必须安装附属模组，且附属模组版本必须完全一致。LR Tactical 属于可选扩展，使用对应内容时需另行安装。不要同时放入正式版和快照版附属模组，否则会出现重复模组 ID。
 
-开发客户端可执行 `./gradlew runClient`，开发专用服务器可执行 `./gradlew runServer`。Gradle 会自动提供主模组和 TaCZ 依赖；开发客户端还加载构建脚本中指定的 Physics Mod 和 TaCZ addon。运行目录为本仓库的 `run`。首次启动专用服务器需要阅读并接受 Minecraft EULA。
+开发客户端可执行 `./gradlew runClient`，开发专用服务器可执行 `./gradlew runServer`。Gradle 会自动提供主模组和 TaCZ 依赖；使用 `-PwithClientExtras` 可给开发客户端额外加载 Physics Mod 和 TaCZ addon。各运行任务默认使用 `build/isolated` 下的独立目录，可用 `-PzombiesRunDirectory` 指定。GameTest 使用单独的 `-PgameTestRunDirectory`，每轮换新目录。首次启动专用服务器需要阅读并接受 Minecraft EULA。
 
 仅构建通过不代表所有游戏行为均已验证。修改主模组版本时，至少验证客户端启动、专用服务器启动、客户端连接以及僵尸房间创建和开局流程。
 

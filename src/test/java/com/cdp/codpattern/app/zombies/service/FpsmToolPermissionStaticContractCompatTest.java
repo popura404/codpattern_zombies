@@ -70,9 +70,12 @@ public final class FpsmToolPermissionStaticContractCompatTest {
         assertPacketHandleGate(mainSourceRoot.resolve(MAP_CREATOR_ACTION_PACKET), "map creator action packet");
 
         String spawnPacket = Files.readString(mainSourceRoot.resolve(SPAWN_POINT_ACTION_PACKET));
-        assertPacketHandleGate(spawnPacket, "spawn point action packet");
-        requireOccurrencesAtLeast(spawnPacket, "ToolAccessHelper.ensureAdminAccess(player)", 2,
-                "spawn point screen send and action handling must both require op level 2");
+        requireContains(spawnPacket, "enqueueWork(() -> process(ctx.get().getSender()))", "server processor required");
+        String process = methodBody(spawnPacket, "public void process(ServerPlayer player)");
+        requireOrder(process, "ToolAccessHelper.ensureAdminAccess(player)", "player.displayClientMessage",
+                "legacy index packet may only direct an authorized player to the new deployment tool");
+        if (process.contains("switch") || process.contains("selectedIndex"))
+            throw new AssertionError("old index cannot mutate a deployment revision");
     }
 
     private static void assertZombiesActionPacketGate() throws IOException {
@@ -106,6 +109,11 @@ public final class FpsmToolPermissionStaticContractCompatTest {
         requireContains(handleBody, "ToolAccessHelper.ensureAdminAccess(player)",
                 label + " must reject direct world interaction without op level 2");
         String previewBody = methodBody(source, "public void syncHeldPreview");
+        if (previewBody.contains("LegacyHeldPreviews.")) {
+            requireContains(previewBody, ".sync(player, stack)", label + " must delegate to the preview gate");
+            String delegate = Files.readString(path.resolveSibling("LegacyHeldPreviews.java"));
+            previewBody = methodBody(delegate, "void sync(ServerPlayer player, ItemStack stack)");
+        }
         requireContains(previewBody, "ToolAccessHelper.hasAdminAccess(player)",
                 label + " preview sync must not expose editor overlays to non-ops");
     }

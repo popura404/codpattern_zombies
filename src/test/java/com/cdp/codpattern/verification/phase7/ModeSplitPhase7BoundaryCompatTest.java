@@ -110,8 +110,8 @@ public final class ModeSplitPhase7BoundaryCompatTest {
                 "addon build must not include a main-mod source subproject");
         require(!settings.contains("../codPattern") && !build.contains("mainProject"),
                 "standalone build must not reach a sibling main checkout");
-        require(build.contains("maven.modrinth:cod-pattern:"),
-                "addon must resolve its main dependency from the published Modrinth artifact");
+        require(build.contains("local.codpattern.zombies:codpattern:") && build.contains("codpattern_sha512") && build.contains("codpattern_sha256"),
+                "addon must resolve its main dependency from the pinned binary artifact");
         ModeSplitVerificationRoots.mainDependencyJar();
     }
 

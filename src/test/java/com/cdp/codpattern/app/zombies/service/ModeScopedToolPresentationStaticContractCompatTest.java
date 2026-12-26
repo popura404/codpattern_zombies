@@ -57,8 +57,8 @@ public final class ModeScopedToolPresentationStaticContractCompatTest {
                 "TDM tool labels must use the Frontline color");
         requireContains(tdmToolText, "tooltip.codpattern.applicable_modes",
                 "TDM tools must expose their applicable modes in the tooltip");
-        requireContains(mapTool, "TdmToolText.itemName(\"item.codpattern.map_creator_tool\")",
-                "map creator tool must use the two-mode display name");
+        requireContains(mapTool, "Component.translatable(\"item.codpattern.map_creator_tool\")",
+                "legacy map creator tool must use the translated display name");
         requireContains(mapTool, "TdmToolText.applicableModesTooltip()",
                 "map creator tool must show applicable modes");
         requireContains(spawnTool, "TdmToolText.itemName(\"item.codpattern.spawn_point_tool\")",

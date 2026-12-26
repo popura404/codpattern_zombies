@@ -113,7 +113,7 @@ public final class ZombiesRoomLobbyFlowStaticContractCompatTest {
                 "runtime state sync should close stale vote dialogs after a failed/cancelled start vote");
         requireContains(clientPacketHandler, "\"START_VOTE\".equalsIgnoreCase(snapshot.phaseKey())",
                 "vote dialogs should remain open only while the room is still in START_VOTE");
-        requireContains(clientPacketHandler, "minecraft.setScreen(restorePreviousScreen ? previousScreen : null);",
+        requireContains(clientPacketHandler, "minecraft.setScreen(restorePreviousScreen && !TaczRefitScreenBlocker.shouldBlock(previousScreen) ? previousScreen : null);",
                 "failed-vote dialog cleanup should restore the previous screen instead of leaving no UI context");
     }
 

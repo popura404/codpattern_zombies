@@ -1,6 +1,5 @@
 package com.cdp.codpattern.compat.fpsmatch.map.zombies;
 
-import com.cdp.codpattern.app.match.gametest.MapDeletionGameTests;
 import com.cdp.codpattern.app.match.management.MapDeletionCoordinator;
 import com.cdp.codpattern.app.match.management.MapManagementService;
 import com.cdp.codpattern.app.match.model.JoinRoomRequest;
@@ -97,7 +96,7 @@ public final class ZombiesNavigationRoomLifecycleGameTests {
         Run(GameTestHelper helper,boolean delete,boolean finalWave) throws Exception {
             this.helper=helper;this.delete=delete;this.finalWave=finalWave;
             termination=RoomTerminationService.get(helper.getLevel().getServer());
-            player=MapDeletionGameTests.player(helper);MapDeletionGameTests.online(player,true);
+            player=ZombiesTestPlayers.player(helper);ZombiesTestPlayers.online(player,true);
             wave=new Gson().fromJson("{\"wave\":1,\"maxAlive\":1,\"mobs\":[{\"entity\":\"minecraft:zombie\",\"count\":1}]}",
                     ZombiesWaveDefinition.class);
             wave.attachSource(null,1,true);wave.applyDefaults(new ZombiesRulesConfig.Defaults());
@@ -284,7 +283,7 @@ public final class ZombiesNavigationRoomLifecycleGameTests {
                     FPSMCore.getInstance().unregisterMap(map);map.getMapTeams().retireCreatedScoreboardTeams();
                 }
             }
-            try { MapDeletionGameTests.online(player,false); }
+            try { ZombiesTestPlayers.online(player,false); }
             catch (Exception failure) { throw new IllegalStateException("Cannot unregister the lifecycle fixture player",failure); }
             finally { player.discard(); }
         }

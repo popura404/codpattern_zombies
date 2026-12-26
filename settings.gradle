@@ -15,4 +15,4 @@ plugins {
 
 rootProject.name = 'codpattern-zombies'
 
-// COD Pattern is resolved from its published Modrinth artifact by build.gradle.
+// COD Pattern is resolved from a verified local distribution JAR by build.gradle.

@@ -2,7 +2,7 @@ plugins {
     id 'eclipse'
     id 'idea'
     id 'maven-publish'
-    id 'net.minecraftforge.gradle' version '[6.0.16,6.2)'
+    id 'net.minecraftforge.gradle' version '6.0.54'
     id 'org.parchmentmc.librarian.forgegradle' version '1.2.0.7-dev-SNAPSHOT'
 }
 
@@ -189,7 +189,7 @@ minecraft {
         configureEach {
             // ForgeGradle's normal runClient task is rooted in this addon
             // checkout, never in the main mod's directory.
-            workingDirectory project.file('run')
+            workingDirectory project.file(findProperty('zombiesRunDirectory') ?: "build/isolated/${name}")
             property 'forge.logging.markers', 'REGISTRIES'
             property 'forge.logging.console.level', 'debug'
             // Published dependency JARs carry production refmaps in every development launch.
@@ -308,6 +308,7 @@ tasks.register('syncZombiesDeployGameTestClasses', Sync) {
         dependsOn tasks.named('testClasses')
         from sourceSets.test.output.classesDirs
         include 'com/cdp/codpattern/app/zombies/deploy/**'
+        include 'com/cdp/codpattern/compat/fpsmatch/map/zombies/**'
         if (navigationLongRange || navigationRetarget || navigationShapes) {
             include 'com/cdp/codpattern/app/zombies/gametest/ZombiesNavigationTestWave*'
         }
@@ -347,7 +348,7 @@ tasks.matching { it.name == 'runGameTestServer' }.configureEach {
             worldProperties.setProperty('level-name', 'world')
             propertiesFile.withOutputStream { worldProperties.store(it, 'Isolated navigation GameTest world; actual world settings are verified on ServerStartedEvent.') }
             new File(navigationResultsDirectory, 'requested-server.properties').bytes = propertiesFile.bytes
-            def navigationSources = navigationRetarget || navigationArrival || navigationLongRange || navigationShapes
+            def navigationSources = navigationRoomLifecycle || navigationRetarget || navigationArrival || navigationLongRange || navigationShapes
                     ? sourceSets.main.allJava + sourceSets.test.allJava : sourceSets.main.allJava
             def expected = navigationRegression || navigationDiagnostic ? navigationSources.files.findAll {
                 it.getText('UTF-8').contains('@GameTestHolder("' + navigationHolder + '")')
@@ -496,7 +497,34 @@ tasks.register('auditNavigationComplexMspt') {
     }
 }
 
+def host = file(findProperty('codpatternJar') ?: "../outputs/CDP-deployment-4d187e1/candidate/codpattern-${codpattern_version}.jar")
+if (!host.isFile()) throw new GradleException("Supply -PcodpatternJar=<CodPattern ${codpattern_version} distribution JAR>")
+new java.util.jar.JarFile(host).withCloseable { jar ->
+    def attrs = jar.manifest?.mainAttributes
+    if (attrs?.getValue('Specification-Title') != 'codpattern' ||
+            attrs.getValue('Implementation-Version') != codpattern_version ||
+            !jar.getEntry('com/cdp/codpattern/app/match/deployment/api/DeploymentProvider.class') ||
+            !jar.getEntry('META-INF/jarjar/metadata.json'))
+        throw new GradleException("Expected the complete CodPattern ${codpattern_version} deployment distribution: ${host}")
+}
+def hash = { algorithm ->
+    def digest = java.security.MessageDigest.getInstance(algorithm)
+    host.withInputStream { stream ->
+        new java.security.DigestInputStream(stream, digest).transferTo(OutputStream.nullOutputStream())
+    }
+    digest.digest().encodeHex().toString()
+}
+if (hash('SHA-256') != codpattern_sha256 || hash('SHA-512') != codpattern_sha512)
+    throw new GradleException("CodPattern distribution does not match the pinned SHA-256 and SHA-512: ${host}")
+def hostCoordinate = "${codpattern_version}-${codpattern_sha256}"
 repositories {
+    ivy {
+        name = 'localCodPattern'
+        url = host.parentFile.toURI()
+        patternLayout { artifact host.name }
+        metadataSources { artifact() }
+        content { includeVersion 'local.codpattern.zombies', 'codpattern', hostCoordinate }
+    }
     maven {
         name = 'Curse Maven'
         url = 'https://www.cursemaven.com'
@@ -522,13 +550,13 @@ dependencies {
     // Keep the addon-side client run equivalent to the main mod's normal
     // client environment.  These are external runtime mods, not addon
     // project sources fetched by the main build.
-    if (!dedicatedServerRunRequested) {
+    if (!dedicatedServerRunRequested && project.hasProperty('withClientExtras')) {
         runtimeOnly fg.deobf('maven.modrinth:physicsmod:JkM3OTEl')
         runtimeOnly fg.deobf('maven.modrinth:taczaddon:1.1.6')
     }
 
     // Compile and launch against the published main mod; it remains a separate mod JAR.
-    implementation fg.deobf("maven.modrinth:cod-pattern:${codpattern_version}")
+    implementation fg.deobf("local.codpattern.zombies:codpattern:${hostCoordinate}")
 }
 
 tasks.named('processResources', ProcessResources).configure {
@@ -550,6 +578,7 @@ tasks.named('processResources', ProcessResources).configure {
 }
 
 tasks.named('jar', Jar).configure {
+    exclude '**/gametest/**', '**/*GameTests*.class', '**/*DropFixture*.class', 'gameteststructures/**'
     manifest {
         attributes([
                 'Specification-Title'       : 'codpattern_zombies',
@@ -814,5 +843,5 @@ tasks.register('runMainSourceIntegrationCompat', JavaExec) {
 }
 
 tasks.named('check').configure {
-    dependsOn 'runZombiesAddonPublicApiBoundaryCompat', 'runModeSplitPhase7BoundaryCompat'
+    dependsOn 'runZombiesAddonPublicApiBoundaryCompat', 'runModeSplitPhase7BoundaryCompat', 'verifyNavigationAccessTransformerPackaging'
 }

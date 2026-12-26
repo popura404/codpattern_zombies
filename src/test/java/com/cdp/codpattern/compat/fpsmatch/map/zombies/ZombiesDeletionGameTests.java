@@ -4,7 +4,6 @@ import com.cdp.codpattern.app.match.management.MapDeletionCoordinator;
 import com.cdp.codpattern.app.match.management.MapManagementService;
 import com.cdp.codpattern.app.match.persistence.ModeMapPersistenceRegistry;
 import com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService;
-import com.cdp.codpattern.app.match.gametest.MapDeletionGameTests;
 import com.cdp.codpattern.app.zombies.model.ZombiesGamePhase;
 import com.phasetranscrystal.fpsmatch.core.FPSMCore;
 import com.phasetranscrystal.fpsmatch.core.data.AreaData;
@@ -32,8 +31,8 @@ public final class ZombiesDeletionGameTests {
                     new AreaData(BlockPos.ZERO, new BlockPos(8,8,8)));
             FPSMCore.getInstance().registerMap(map.getGameType(), map);
             ModeMapPersistenceRegistry.find(map.getGameType()).orElseThrow().save(map, FPSMCore.getInstance().getFPSMDataManager());
-            var player = MapDeletionGameTests.player(helper); MapDeletionGameTests.online(player, true);
-            var survivor = MapDeletionGameTests.player(helper); MapDeletionGameTests.online(survivor, true);
+            var player = ZombiesTestPlayers.player(helper); ZombiesTestPlayers.online(player, true);
+            var survivor = ZombiesTestPlayers.player(helper); ZombiesTestPlayers.online(survivor, true);
             try {
                 player.getInventory().setItem(0, new ItemStack(Items.DIAMOND));
                 termination.capture(map.roomId(), player);
@@ -50,7 +49,7 @@ public final class ZombiesDeletionGameTests {
                 helper.assertTrue(map.deletionMembers().isEmpty() && !FPSMCore.getInstance().isRegistered(map), phase + " roster and registration cleared");
                 helper.assertTrue(player.getInventory().getItem(0).is(Items.DIAMOND)
                         && survivor.getInventory().getItem(0).is(Items.DIAMOND), phase + " eviction does not clear recovered inventory");
-            } finally { MapDeletionGameTests.online(player, false); MapDeletionGameTests.online(survivor, false); FPSMCore.getInstance().unregisterMap(map); }
+            } finally { ZombiesTestPlayers.online(player, false); ZombiesTestPlayers.online(survivor, false); FPSMCore.getInstance().unregisterMap(map); }
         }
         helper.succeed();
     }

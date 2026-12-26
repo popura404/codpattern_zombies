@@ -506,7 +506,7 @@ if (baselineTests) {
     sourceSets.main.java.exclude '**/deploy/v2/**'
     sourceSets.test.java.exclude '**/ZombiesDeploymentGameTests.java', '**/ZombiesEndTeleportGameTests.java'
 }
-def host = baselineTests ? baselineJar : file(findProperty('codpatternJar') ?: "../outputs/CDP-deployment-52ce72a/candidate/codpattern-${codpattern_version}.jar")
+def host = baselineTests ? baselineJar : file(findProperty('codpatternJar') ?: "../outputs/CDP-deployment-236f4be/candidate/codpattern-${codpattern_version}.jar")
 if (!host.isFile()) throw new GradleException("Supply -PcodpatternJar=<CodPattern ${codpattern_version} distribution JAR>")
 new java.util.jar.JarFile(host).withCloseable { jar ->
     def attrs = jar.manifest?.mainAttributes

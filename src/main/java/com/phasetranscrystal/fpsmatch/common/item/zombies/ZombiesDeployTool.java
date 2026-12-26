@@ -65,19 +65,20 @@ public class ZombiesDeployTool extends CreatorToolItem implements WorldToolItem 
         if (!ToolAccessHelper.ensureAdminAccess(player)) {
             return;
         }
+        if (ZombiesDeployToolService.instance().pending(player)) return;
         switch (action) {
             case CTRL_RIGHT_CLICK -> ZombiesDeployToolActionC2SPacket.sendScreen(player, stack, getDraft(stack));
             case LEFT_CLICK_BLOCK -> {
                 if (hit == null || !consumeBlockPlaceCooldown(player, stack)) {
                     return;
                 }
-                captureWorldClick(player, stack, hit.placementPos(), true);
+                captureWorldClick(player, stack, hit, true);
             }
             case RIGHT_CLICK_BLOCK -> {
                 if (hit == null || !consumeBlockPlaceCooldown(player, stack)) {
                     return;
                 }
-                captureWorldClick(player, stack, hit.placementPos(), false);
+                captureWorldClick(player, stack, hit, false);
             }
         }
     }
@@ -104,7 +105,11 @@ public class ZombiesDeployTool extends CreatorToolItem implements WorldToolItem 
         clearStandaloneAreaPreview(player);
     }
 
-    private void captureWorldClick(ServerPlayer player, ItemStack stack, BlockPos pos, boolean leftClick) {
+    private void captureWorldClick(ServerPlayer player, ItemStack stack, ToolInteractionHit hit, boolean leftClick) {
+        BlockPos pos = hit.placementPos();
+        var bridge = com.cdp.codpattern.app.zombies.ZombiesModeModule.INSTANCE.deploymentTool();
+        if (bridge != null && ZombiesDeployDraft.STAGE_MAP_REGISTRATION.equals(getDraft(stack).workspaceStage()))
+            pos = bridge.capture(player, stack, hit, leftClick);
         ZombiesDeployServiceResult<ZombiesDeploySnapshot> result = ZombiesDeployToolService.instance()
                 .captureWorldClick(player, stack, getDraft(stack), pos, leftClick);
         result.value().ifPresent(snapshot -> FPSMatch.sendToPlayer(
@@ -371,5 +376,7 @@ public class ZombiesDeployTool extends CreatorToolItem implements WorldToolItem 
         tooltip.add(Component.translatable("tooltip.codpattern.zombies_deploy.left_click"));
         tooltip.add(Component.translatable("tooltip.codpattern.zombies_deploy.right_click"));
         tooltip.add(Component.translatable("tooltip.codpattern.zombies_deploy.ctrl_right_click"));
+        if (com.cdp.codpattern.app.zombies.ZombiesModeModule.INSTANCE.deploymentTool() != null)
+            tooltip.add(Component.translatable("deployment.codpattern_zombies.zombies.tool.key").withStyle(ChatFormatting.AQUA));
     }
 }

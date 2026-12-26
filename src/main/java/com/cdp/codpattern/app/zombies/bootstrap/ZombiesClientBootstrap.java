@@ -24,6 +24,7 @@ public final class ZombiesClientBootstrap {
         if (!INSTALLED.compareAndSet(false, true)) {
             return;
         }
+        com.cdp.codpattern.app.zombies.ZombiesModeModule.INSTANCE.installClient();
         ModeClientActionHandlers.register(
                 OpenZombiesDeployToolScreenS2CPacket.CLIENT_ACTION_ID,
                 ZombiesDeployClientActionHandler::handle);

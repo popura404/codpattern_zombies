@@ -846,3 +846,20 @@ tasks.register('runMainSourceIntegrationCompat', JavaExec) {
 tasks.named('check').configure {
     dependsOn 'runZombiesAddonPublicApiBoundaryCompat', 'runModeSplitPhase7BoundaryCompat', 'verifyNavigationAccessTransformerPackaging'
 }
+
+// Prove that the loader and the complete legacy implementation still link to the original host.
+tasks.register('compileZombiesBaseline', JavaCompile) {
+    group = 'verification'
+    def original = file(findProperty('baselineJar') ?: '../outputs/deployment-api-qa/baseline/codpattern-0.11.0b.jar')
+    source = sourceSets.main.java.matching { exclude '**/deploy/v2/**' }
+    classpath = sourceSets.main.compileClasspath.filter { !it.name.startsWith('codpattern-') } + files(original)
+    destinationDirectory.set(layout.buildDirectory.dir('verification/baseline/classes'))
+    javaCompiler.set(project.javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(17) })
+    options.encoding = 'UTF-8'
+    doFirst {
+        def digest = { String algorithm -> java.security.MessageDigest.getInstance(algorithm).digest(original.bytes).encodeHex().toString() }
+        if (digest('SHA-256') != '270c9c2499151e9486e51a025f6feed9781f83bf827a23d7d0165a6388937713'
+                || digest('SHA-512') != '062a60d8fe95ae743243fe49b219aedb31f80ec9402f5f57db93b178d43f9ca34ad84f6e57fe9a3c07d0aaa05db59f9ab0786b1398c0c1ad2664d69969c45dc2')
+            throw new GradleException('Unexpected original CodPattern jar')
+    }
+}

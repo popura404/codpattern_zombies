@@ -161,6 +161,8 @@ public class ZombiesDeployToolActionC2SPacket {
         int selectedIndex = buf.readVarInt();
         String validationView = buf.readUtf();
         int fieldCount = buf.readVarInt();
+        if (fieldCount < 0 || fieldCount > 128 || buf.readableBytes() > 262144)
+            throw new IllegalArgumentException("Oversized Zombies tool submission");
         Map<String, String> fields = new LinkedHashMap<>();
         for (int i = 0; i < fieldCount; i++) {
             fields.put(buf.readUtf(), buf.readUtf());
@@ -219,6 +221,15 @@ public class ZombiesDeployToolActionC2SPacket {
             if (!ToolAccessHelper.ensureAdminAccess(player)) {
                 return;
             }
+            var service = ZombiesDeployToolService.instance();
+            if (service.pending(player)) return;
+            if ((action == Action.SAVE_DRAFT || action == Action.CREATE_MAP)
+                    && com.cdp.codpattern.app.zombies.ZombiesModeModule.INSTANCE.deploymentTool() != null) {
+                var immediate = service.submit(player, stack, draft, action == Action.CREATE_MAP,
+                        result -> reply(player,result));
+                reply(player,immediate);
+                return;
+            }
             ZombiesDeployServiceResult<ZombiesDeploySnapshot> result = dispatch(player, stack);
             // Only sendScreen opens the editor; delayed action replies must not reopen it.
             boolean openScreen = false;
@@ -226,6 +237,11 @@ public class ZombiesDeployToolActionC2SPacket {
 
         });
         ctx.get().setPacketHandled(true);
+    }
+
+    private void reply(ServerPlayer player,ZombiesDeployServiceResult<ZombiesDeploySnapshot> result) {
+        result.value().ifPresent(snapshot -> FPSMatch.sendToPlayer(player,
+                new OpenZombiesDeployToolScreenS2CPacket(snapshot, false, action, requestId)));
     }
 
     private ZombiesDeployServiceResult<ZombiesDeploySnapshot> dispatch(ServerPlayer player, ItemStack stack) {

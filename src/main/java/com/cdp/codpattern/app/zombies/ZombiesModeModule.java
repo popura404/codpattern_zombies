@@ -20,8 +20,8 @@ import net.minecraft.resources.ResourceLocation;
 import java.util.List;
 
 /** Addon-owned Zombies mode definition and common server extensions. */
-public final class ZombiesModeModule implements ModeModule {
-    public static final ZombiesModeModule INSTANCE = new ZombiesModeModule();
+public class ZombiesModeModule implements ModeModule {
+    public static final ZombiesModeModule INSTANCE = detect();
     private static final ResourceLocation ID = new ResourceLocation("codpattern_zombies", "zombies");
     private static final List<ModePlayerLoginContributor> LOGIN_CONTRIBUTORS =
             List.of(new ZombiesLoginRecoveryContributor());
@@ -36,8 +36,29 @@ public final class ZombiesModeModule implements ModeModule {
     private static final List<ModeHeldToolPreviewContributor> TOOL_PREVIEW_CONTRIBUTORS =
             List.of(new ZombiesHeldToolPreviewContributor());
 
-    private ZombiesModeModule() {
+    protected ZombiesModeModule() {}
+
+    // The unextended 0.11.0b loader must never resolve a deployment class in this class's signatures.
+    private static ZombiesModeModule detect() {
+        try {
+            ModeModule.class.getMethod("deploymentProviders");
+            Class.forName("com.cdp.codpattern.app.match.deployment.api.DeploymentResources")
+                    .getMethod("horizontalFacings");
+        } catch (NoSuchMethodException | ClassNotFoundException absent) {
+            return new ZombiesModeModule();
+        }
+        try {
+            return Class.forName("com.cdp.codpattern.app.zombies.deploy.v2.ZombiesDeploymentModule")
+                    .asSubclass(ZombiesModeModule.class).getConstructor().newInstance();
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Cannot install Zombies deployment provider", failure);
+        }
     }
+
+    public void installClient() {}
+    public com.cdp.codpattern.app.zombies.deploy.ZombiesToolBridge deploymentTool() { return null; }
+    public boolean openDeployment() { return false; }
+
 
     @Override
     public ResourceLocation id() {

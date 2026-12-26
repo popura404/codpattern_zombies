@@ -45,6 +45,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Consumer;
+import com.cdp.codpattern.app.match.management.MapManagementService;
+import com.cdp.codpattern.app.zombies.ZombiesModeModule;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class ZombiesDeployToolService {
@@ -54,6 +57,80 @@ public final class ZombiesDeployToolService {
     private static final String LOOK_AT_Z = "lookAtZ";
     private static final long DRAFT_SESSION_TTL_MILLIS = 30L * 60L * 1000L;
     private final Map<SessionKey, DraftSession> draftSessions = new ConcurrentHashMap<>();
+
+    private static final String TOOL_KEY = "deployment.codpattern_zombies.zombies.tool.";
+    private final Map<UUID, Integer> deadlines = new java.util.HashMap<>();
+
+    public boolean pending(ServerPlayer player) {
+        Integer deadline = deadlines.get(player.getUUID());
+        if (deadline == null) return false;
+        if (deadline - player.server.getTickCount() > 0) return true;
+        deadlines.remove(player.getUUID());
+        return false;
+    }
+
+    public void clear(ServerPlayer player) {
+        deadlines.remove(player.getUUID());
+        var bridge = ZombiesModeModule.INSTANCE.deploymentTool();
+        if (bridge != null) bridge.clear(player);
+        draftSessions.keySet().removeIf(key -> key.playerId().equals(player.getUUID()));
+    }
+
+    private DraftSession session(ServerPlayer player, ItemStack stack, ZombiesMap map) {
+        return draftSessions.computeIfAbsent(sessionKey(player,map.getMapName()), ignored -> {
+            var session = new DraftSession(map.objects());
+            session.stack = stack;
+            if (ZombiesModeModule.INSTANCE.deploymentTool() != null)
+                session.source = MapManagementService.revision(player.server,RoomId.of("zombies",map.getMapName()));
+            return session;
+        });
+    }
+
+    public ZombiesDeployServiceResult<ZombiesDeploySnapshot> submit(ServerPlayer player, ItemStack stack,
+            ZombiesDeployDraft draft, boolean create, Consumer<ZombiesDeployServiceResult<ZombiesDeploySnapshot>> reply) {
+        if (pending(player)) return ZombiesDeployServiceResult.failure("queued",TOOL_KEY+"pending",null);
+        var bridge = ZombiesModeModule.INSTANCE.deploymentTool();
+        if (bridge == null || stack != player.getMainHandItem() || !(stack.getItem() instanceof ZombiesDeployTool)
+                || !player.isAlive() || !player.hasPermissions(2))
+            return ZombiesDeployServiceResult.failure("denied",TOOL_KEY+"failed",null);
+        if (!create) return saveDraft(player,stack,draft,reply);
+        return enqueue(player,stack,draft,true,reply,done -> bridge.create(player,stack,draft,done));
+    }
+
+    private ZombiesDeployServiceResult<ZombiesDeploySnapshot> enqueue(ServerPlayer player, ItemStack stack,
+            ZombiesDeployDraft draft, boolean create, Consumer<ZombiesDeployServiceResult<ZombiesDeploySnapshot>> reply,
+            java.util.function.Function<Consumer<String>,String> submit) {
+        if (pending(player)) return ZombiesDeployServiceResult.failure("queued",TOOL_KEY+"pending",null);
+        int until = player.server.getTickCount()+110;
+        deadlines.put(player.getUUID(),until);
+        String status;
+        try {
+            status = submit.apply(error -> {
+                if (deadlines.remove(player.getUUID(),until))
+                    reply.accept(receipt(player,stack,draft,create,error));
+            });
+        } catch (RuntimeException refused) {
+            status = "invalid_target";
+        }
+        if ("queued".equals(status)) return ZombiesDeployServiceResult.failure(status,TOOL_KEY+"pending",null);
+        deadlines.remove(player.getUUID());
+        return receipt(player,stack,draft,create,status);
+    }
+
+    private ZombiesDeployServiceResult<ZombiesDeploySnapshot> receipt(ServerPlayer player, ItemStack stack,
+            ZombiesDeployDraft draft, boolean create, String error) {
+        if (!error.isEmpty()) return failure(player,stack,draft,error,TOOL_KEY+("capture".equals(error)?"create":"failed"),error);
+        if (create) return created(player,stack,draft,draft.draftMapName().trim(),TOOL_KEY+"created");
+        draftSessions.remove(sessionKey(player,draft.selectedMap()));
+        var map = resolveMap(draft.selectedMap()).orElseThrow();
+        var updated = restoreDraftFields(player,draft,map.objects());
+        ZombiesDeployTool.saveDraft(stack,updated);
+        validationCache.clear();
+        boolean invalid = validationLines(map,map.objects(),ZombiesDeployFieldSchema.PROFILE_MVP3).stream()
+                .anyMatch(line -> "error".equalsIgnoreCase(line.severity()));
+        return snapshot(player,stack,updated,invalid ? "message.codpattern.zombies.deploy.saved_invalid"
+                : "message.codpattern.zombies.deploy.object_saved","draft.saved","");
+    }
 
     private record ValidationCacheKey(ZombiesMapSnapshot snapshot, String profile) { }
     private final Map<ValidationCacheKey, List<ZombiesDeploySnapshot.ValidationLine>> validationCache =
@@ -81,6 +158,8 @@ public final class ZombiesDeployToolService {
     ) {
         cleanupExpiredDraftSessions();
         ZombiesDeployDraft draft = normalizeDraft(player, stack, request);
+        if (ZombiesModeModule.INSTANCE.deploymentTool() != null)
+            resolveMap(draft.selectedMap()).ifPresent(map -> session(player, stack, map));
         return ZombiesDeployServiceResult.success(
                 buildSnapshot(player, draft, statusKey, statusCode, statusDetail),
                 statusKey,
@@ -176,6 +255,11 @@ public final class ZombiesDeployToolService {
             ItemStack stack,
             ZombiesDeployDraft request
     ) {
+        return saveDraft(player,stack,request,ignored -> {});
+    }
+
+    private ZombiesDeployServiceResult<ZombiesDeploySnapshot> saveDraft(ServerPlayer player, ItemStack stack,
+            ZombiesDeployDraft request, Consumer<ZombiesDeployServiceResult<ZombiesDeploySnapshot>> reply) {
         validationCache.clear();
         if (hasLegacyBarrierRuleFields(request)) {
             return failure(player, stack, request, "field.barrier_rules_file_only",
@@ -201,6 +285,14 @@ public final class ZombiesDeployToolService {
             draft = normalizeDraft(player, stack, ZombiesDeployTool.getDraft(stack));
         }
         DraftSession session = draftSessions.get(sessionKey(player, draft.selectedMap()));
+        var bridge = ZombiesModeModule.INSTANCE.deploymentTool();
+        if (bridge != null) {
+            if (session == null || session.stack != stack || request == null || !request.selectedMap().equals(map.getMapName())
+                    || !session.baseObjects().equals(map.objects()))
+                return failure(player,stack,draft,"stale",TOOL_KEY+"failed","stale");
+            return enqueue(player,stack,draft,false,reply,done -> bridge.save(player,map,session.source,
+                    session.currentObjects(),session.survivorIndices(),done));
+        }
         if (session == null || Objects.equals(session.currentObjects(), map.objects())) {
             // A clean draft can still have missing world blocks (for example an
             // older deployment or a box removed after the previous save).
@@ -504,11 +596,16 @@ public final class ZombiesDeployToolService {
                     snapshot,
                     created.arguments().toArray(String[]::new));
         }
+        return created(player,stack,draft,created.mapName(),created.messageKey());
+    }
+
+    private ZombiesDeployServiceResult<ZombiesDeploySnapshot> created(ServerPlayer player, ItemStack stack,
+            ZombiesDeployDraft draft, String mapName, String messageKey) {
         draftSessions.remove(sessionKey(player, draft.selectedMap()));
         ZombiesDeployDraft updated = new ZombiesDeployDraft(
                 ZombiesDeployDraft.STAGE_OBJECT_MARKING,
                 ZombiesDeployDraft.WORKFLOW_INITIAL,
-                created.mapName(),
+                mapName,
                 "",
                 null,
                 null,
@@ -518,7 +615,7 @@ public final class ZombiesDeployToolService {
                 draft.validationView(),
                 defaultFields(player, ZombiesDeployFieldSchema.INITIAL));
         ZombiesDeployTool.saveDraft(stack, updated);
-        return snapshot(player, stack, updated, created.messageKey(), "ok.map_created", created.mapName());
+        return snapshot(player, stack, updated, messageKey, "ok.map_created", mapName);
     }
 
     public ZombiesDeployServiceResult<ZombiesDeploySnapshot> captureWorldClick(
@@ -848,9 +945,10 @@ public final class ZombiesDeployToolService {
         }
 
         ZombiesMap map = resolvedMap.get();
-        DraftSession session = draftSessions.computeIfAbsent(
-                sessionKey(player, draft.selectedMap()),
-                ignored -> new DraftSession(map.objects()));
+        DraftSession session = session(player,stack,map);
+        if (ZombiesModeModule.INSTANCE.deploymentTool() != null && (session.stack != stack || request == null
+                || !request.selectedMap().equals(map.getMapName())))
+            return failure(player,stack,draft,"stale",TOOL_KEY+"failed","stale");
         ZombiesMapObjects previousObjects = session.currentObjects();
         ZombiesDeployObjectEditor.EditResult edit = ZombiesDeployObjectEditor.edit(
                 previousObjects,
@@ -904,6 +1002,18 @@ public final class ZombiesDeployToolService {
             }
         }
 
+        if (resolvedOperation == ZombiesDeployObjectEditor.Operation.UPDATE) {
+            if (ZombiesDeployFieldSchema.INITIAL.equals(draft.objectType())) {
+                int index = draft.selectedIndex();
+                var origin = session.origins.get(previousObjects.initialSpawns().get(index));
+                if (origin != null) session.origins.put(edit.objects().initialSpawns().get(index),origin);
+            } else if (ZombiesModeModule.INSTANCE.deploymentTool() != null) {
+                String id = ZombiesDeployObjectEditor.fieldsForSnapshotSelection(previousObjects,
+                        draft.objectType(),draft.selectedIndex()).get("objectId");
+                if (id != null && !id.equals(edit.fields().get("objectId")))
+                    return failure(player,stack,draft,"identity",TOOL_KEY+"failed","objectId");
+            }
+        }
         session.stage(edit.objects());
         ZombiesDeployTool.saveDraft(stack, resultDraft);
         String statusKey = "message.codpattern.zombies.deploy.selections_saved";
@@ -2047,6 +2157,10 @@ public final class ZombiesDeployToolService {
         };
     }
 
+    public boolean hasOccupiedPositionConflict(ZombiesMapObjects objects) {
+        return findOccupiedPositionConflict(objects).isPresent();
+    }
+
     private Optional<DuplicatePosition> findOccupiedPositionConflict(ZombiesMapObjects objects) {
         ZombiesMapObjects resolved = objects == null ? ZombiesMapObjects.EMPTY : objects;
         Map<String, PointRef> seen = new LinkedHashMap<>();
@@ -2256,6 +2370,13 @@ public final class ZombiesDeployToolService {
         int maxY = Math.max(from.getY(), to.getY());
         int minZ = Math.min(from.getZ(), to.getZ());
         int maxZ = Math.max(from.getZ(), to.getZ());
+        // Never expand forged or corrupt cuboids. The native validator reports the geometry error.
+        if (minX != maxX && minZ != maxZ || (long) maxX - minX >= 32 || (long) maxZ - minZ >= 32
+                || (long) maxY - minY >= 8 || maxX == Integer.MAX_VALUE || maxY == Integer.MAX_VALUE
+                || maxZ == Integer.MAX_VALUE) {
+            PointRef point = new PointRef(objectType, index, "area", dimension, from);
+            return Optional.of(new DuplicatePosition(point, point));
+        }
         for (int x = minX; x <= maxX; x++) {
             for (int y = minY; y <= maxY; y++) {
                 for (int z = minZ; z <= maxZ; z++) {
@@ -2428,12 +2549,20 @@ public final class ZombiesDeployToolService {
         private ZombiesMapObjects currentObjects;
         private final Deque<ZombiesMapObjects> undoHistory = new ArrayDeque<>();
         private final Deque<ZombiesMapObjects> redoHistory = new ArrayDeque<>();
+        private final java.util.IdentityHashMap<ZombiesInitialSpawnData,Integer> origins = new java.util.IdentityHashMap<>();
+        private ItemStack stack;
+        private String source;
         private int revision;
         private volatile long lastTouchedAt = System.currentTimeMillis();
 
         private DraftSession(ZombiesMapObjects baseObjects) {
             this.baseObjects = baseObjects == null ? ZombiesMapObjects.EMPTY : baseObjects;
             this.currentObjects = this.baseObjects;
+            for (int i = 0; i < this.baseObjects.initialSpawns().size(); i++)
+                origins.put(this.baseObjects.initialSpawns().get(i),i);
+        }
+        private List<Integer> survivorIndices() {
+            return currentObjects.initialSpawns().stream().map(p -> origins.getOrDefault(p,-1)).toList();
         }
         private ZombiesMapObjects baseObjects() { return baseObjects; }
         private ZombiesMapObjects currentObjects() { return currentObjects; }
@@ -2451,6 +2580,12 @@ public final class ZombiesDeployToolService {
             if (undoHistory.size() > HISTORY_LIMIT) { undoHistory.removeFirst(); }
             redoHistory.clear();
             currentObjects = next;
+            if (origins.size() > Math.max(128, baseObjects.initialSpawns().size() * 3)) {
+                var keep = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<ZombiesInitialSpawnData, Boolean>());
+                keep.addAll(next.initialSpawns());
+                undoHistory.forEach(old -> keep.addAll(old.initialSpawns()));
+                origins.keySet().retainAll(keep);
+            }
             revision++;
         }
         private void undo() {

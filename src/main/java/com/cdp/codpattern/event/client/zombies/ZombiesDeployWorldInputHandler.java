@@ -28,14 +28,18 @@ public final class ZombiesDeployWorldInputHandler {
         if (event.getAction() != GLFW.GLFW_PRESS
                 || event.getKey() != GLFW.GLFW_KEY_R
                 || minecraft.screen != null
-                || minecraft.player == null
-                || ZombiesDeployClientState.snapshot() == null) {
+                || minecraft.player == null) {
             return;
         }
         ItemStack stack = minecraft.player.getMainHandItem();
         if (!(stack.getItem() instanceof ZombiesDeployTool)) {
             return;
         }
+        if ((event.getModifiers() & GLFW.GLFW_MOD_ALT) != 0) {
+            com.cdp.codpattern.app.zombies.ZombiesModeModule.INSTANCE.openDeployment();
+            return;
+        }
+        if (ZombiesDeployClientState.snapshot() == null) return;
         boolean redo = (event.getModifiers() & GLFW.GLFW_MOD_SHIFT) != 0;
         if (redo ? ZombiesDeployClientState.snapshot().redoCount() == 0 : ZombiesDeployClientState.snapshot().undoCount() == 0) {
             return;

@@ -186,7 +186,7 @@ public class ZombiesMapData {
     private static void saveAllMaps(FPSMDataManager manager) {
         FpsMatchMapRegistry.listMaps(BuiltInGameModes.ZOMBIES)
                 .forEach(map -> manager.saveMapInBatch(BuiltInGameModes.ZOMBIES, map.getMapName(),
-                        () -> PERSISTENCE_PROVIDER.save(map, manager)));
+                        () -> ZombiesDefinitionPolicy.writeBatch(() -> PERSISTENCE_PROVIDER.save(map, manager))));
     }
 
     public static MapData mapToData(ZombiesMap map) {

@@ -14,7 +14,7 @@ COD Pattern 的僵尸模式附属模组，独立维护、构建和发布。主�
 | TaCZ | 1.1.6 或以上；构建使用已固定的 Curse Maven 文件 |
 | LR Tactical | 可选；编译兼容依赖为 0.3.0 |
 
-构建使用包含部署 API 的 CodPattern 完整分发包，默认读取 `../outputs/CDP-deployment-f230bdd/candidate/codpattern-0.11.0b.jar`，也可通过 `-PcodpatternJar=/path/to/codpattern-0.11.0b.jar` 指定同一文件。所有 Gradle 命令都支持这个参数。`gradle.properties` 记录主仓提交与 SHA-256、SHA-512。ForgeGradle 先核对 Manifest、API 类、JarJar 元数据和两份摘要，再按含摘要的本地 Ivy 坐标重映射。切换候选时同时更新摘要和提交记录。运行范围为 `[0.11.0b,)`，原始版同版本主包不包含新 API。
+构建使用包含部署 API 的 CodPattern 完整分发包，默认读取 `../outputs/CDP-deployment-52ce72a/candidate/codpattern-0.11.0b.jar`，也可通过 `-PcodpatternJar=/path/to/codpattern-0.11.0b.jar` 指定同一文件。所有 Gradle 命令都支持这个参数。`gradle.properties` 记录主仓提交与 SHA-256、SHA-512。ForgeGradle 先核对 Manifest、API 类、JarJar 元数据和两份摘要，再按含摘要的本地 Ivy 坐标重映射。切换候选时同时更新摘要和提交记录。运行范围为 `[0.11.0b,)`，原始版同版本主包不包含新 API。
 
 ## 独立构建
 
@@ -59,6 +59,8 @@ Windows PowerShell：
 - 七类设施先选择设施位置，再选择交互位置。可以选同一位置。方向可在属性中设置，也可用专用旋转控件顺时针切换。设备的方块归属由主模组登记，禁止接管别处已有方块或带方块实体的位置。缺失的设施可显式修复，原有实体方块没有归属证明时请先备份并人工核实。
 - 专用工具等待服务端回执后才清除已提交草稿。若建图角点来自旧 NBT，需在世界里重新点击两角。提交时须仍持有原物品并处于同一维度。地图修订冲突时保留当前草稿，核对变更后再放弃草稿并刷新。退出或跨维度会清除服务器临时会话，工具 NBT 保留。
 - 已登记设施的地图受主模组资源保护。改名或删除前先在三维部署中移除这些设施并保存，避免遗留世界方块。
+
+正常退出或批量存盘不会把内存中的旧结束点写回外部已改动的地图。批量核对发现差异时，日志会标出冲突地图；请备份当前文件，核对修改并重新加载。候选主包在内容一致时保留原文件字节，原始 0.11.0b 由附属在批量写入回调中核对。编辑器的显式单图保存仍按原授权和修订流程执行。
 
 候选包运行 `./gradlew runGameTestServer -PforceEndGameTests -PgameTestRunDirectory=<新的测试目录>` 检查原生对象、设施提交、重复与过期编辑、专用工具、默认值、强制结束及删除。原始版可用 `./gradlew compileZombiesBaseline` 编译旧实现，用 `./gradlew runGameTestServer -PbaselineGameTests -PgameTestRunDirectory=<另一个新的测试目录>` 单独运行旧工具场景。使用 `-PbaselineJar=<路径>` 提供原始 0.11.0b，双摘要检查见构建脚本。旧包测试输入仅用于 GameTest，发布构建始终使用候选包。
 

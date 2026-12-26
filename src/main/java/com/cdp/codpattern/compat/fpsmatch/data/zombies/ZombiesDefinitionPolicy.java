@@ -1,5 +1,6 @@
 package com.cdp.codpattern.compat.fpsmatch.data.zombies;
 
+import com.cdp.codpattern.app.match.management.MapDefinitionComparison;
 import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
 import com.cdp.codpattern.compat.fpsmatch.data.zombies.ZombiesMapData.MapData;
 import com.cdp.codpattern.config.storage.MapStorageRegistration;
@@ -13,6 +14,32 @@ import java.util.*;
 public final class ZombiesDefinitionPolicy implements MapStorageRegistration.DefinitionPolicy {
     public static final ZombiesDefinitionPolicy INSTANCE = new ZombiesDefinitionPolicy();
     private ZombiesDefinitionPolicy() {}
+
+    // The original 0.11.0b interface lacks the opt-in, so this method intentionally has no @Override.
+    public boolean requireUnchangedBatchDefinition() { return true; }
+
+    private static final boolean HOST_CHECKS_BATCH = hostChecksBatch();
+    private static final ThreadLocal<Boolean> LEGACY_BATCH = new ThreadLocal<>();
+
+    private static boolean hostChecksBatch() {
+        try {
+            MapStorageRegistration.DefinitionPolicy.class.getMethod("requireUnchangedBatchDefinition");
+            return true;
+        } catch (NoSuchMethodException original) {
+            return false;
+        }
+    }
+
+    /** The legacy host calls preserveExtensions synchronously on the same validated disk snapshot. */
+    static void writeBatch(Runnable save) {
+        if (HOST_CHECKS_BATCH) {
+            save.run();
+            return;
+        }
+        LEGACY_BATCH.set(true);
+        try { save.run(); }
+        finally { LEGACY_BATCH.remove(); }
+    }
 
     private static final Set<String> COLLECTIONS = Set.of("initialSpawns", "zombieSpawns", "barriers",
             "weaponWalls", "ammoBoxes", "armorStations", "powerSwitch", "sodaMachines",
@@ -90,6 +117,10 @@ public final class ZombiesDefinitionPolicy implements MapStorageRegistration.Def
     @Override
     public void preserveExtensions(JsonObject previous, JsonObject encoded) {
         var canonical = MapDefinitionCodec.encode(MapData.CODEC, MapDefinitionCodec.decode(MapData.CODEC, previous));
+        if (!HOST_CHECKS_BATCH && Boolean.TRUE.equals(LEGACY_BATCH.get())
+                && !MapDefinitionComparison.compare(canonical, encoded).matches()) {
+            throw new IllegalStateException("Zombies bulk save refused a changed map definition");
+        }
         // Native editors cannot safely infer the old index of a moved anonymous point.
         for (String key : previous.keySet()) {
             var raw = previous.get(key);

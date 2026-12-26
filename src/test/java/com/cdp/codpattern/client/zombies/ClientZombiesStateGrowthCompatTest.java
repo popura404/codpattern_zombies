@@ -28,6 +28,11 @@ public final class ClientZombiesStateGrowthCompatTest {
         roomTeammatesExcludeSelfAndLeftPlayers();
         resultRowsSortByScoreKillsBarriersDeathsThenName();
         ClientModeRuntimeState.update(snapshot(Map.of()));
+        require(ClientZombiesState.shouldRenderHud(), "the current active room should have a HUD");
+        com.cdp.codpattern.client.ClientMatchState.setRoomContext(RoomId.of("tdm", "growth").encode());
+        require(!ClientZombiesState.shouldRenderHud(), "switching modes must drop the zombie HUD");
+        com.cdp.codpattern.client.ClientMatchState.clearRoomContext();
+        require(!ClientZombiesState.shouldRenderHud(), "leaving the room must drop the zombie HUD");
         require(ClientZombiesState.snapshotForRoom("").isEmpty(), "lobby must not inherit a previous snapshot");
         require(ClientZombiesState.snapshotForRoom(RoomId.of("zombies", "other").encode()).isEmpty(),
                 "an uninitialized room must not inherit a newer snapshot");

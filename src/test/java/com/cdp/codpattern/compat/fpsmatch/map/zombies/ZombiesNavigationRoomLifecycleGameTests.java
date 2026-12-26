@@ -133,6 +133,16 @@ public final class ZombiesNavigationRoomLifecycleGameTests {
             if (round==0) firstGeneration=generation;
             else helper.assertTrue(!generation.equals(firstGeneration),"reopening must create a new actual room generation");
             map.runtimeState().transitionTo(ZombiesGamePhase.WAVE_ACTIVE);map.isStart=true;
+            var statePort = map.roomHandle().runtimeStatePort().orElseThrow();
+            String key = com.cdp.codpattern.app.zombies.sync.ZombiesRuntimeStateKeys.MINIMAP_ARENA;
+            var arena = statePort.runtimeStateSnapshot(player).playerValues().get(key);
+            var area = map.getMapArea().getBlockInclusiveAABB();
+            String expected = helper.getLevel().dimension().location() + "," + (int) area.minX + ","
+                    + (int) area.minZ + "," + (int) area.maxX + "," + (int) area.maxZ;
+            helper.assertTrue(arena != null && expected.equals(arena.value()),
+                    "a live survivor must see the current room and dimension's arena");
+            helper.assertFalse(statePort.runtimeStateSnapshot(null).playerValues().containsKey(key),
+                    "non-player summaries cannot request a minimap");
             var state=map.runtimeState().waveState();state.prepareTargetWave(1);state.beginTargetWave(wave);
             if (finalWave) state.configureMaxWave(1);
             BlockPos spawn=helper.absolutePos(new BlockPos(5,1,8));
@@ -240,6 +250,10 @@ public final class ZombiesNavigationRoomLifecycleGameTests {
         }
 
         void assertReleased(LayeredNavigationRuntime ended,Mob entity) {
+            String key = com.cdp.codpattern.app.zombies.sync.ZombiesRuntimeStateKeys.MINIMAP_ARENA;
+            helper.assertFalse(map.roomHandle().runtimeStatePort().orElseThrow()
+                    .runtimeStateSnapshot(player).playerValues().containsKey(key),
+                    "a retired generation must withdraw its arena");
             var cache=ended.cacheStats();
             helper.assertTrue(ended.controllerCount()==0 && LayeredNavigationRuntime.of(entity)==null
                             && ended.planningStats().activeRequests()==0 && ended.planningStats().searchRecords()==0

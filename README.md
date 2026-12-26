@@ -14,7 +14,7 @@ COD Pattern 的僵尸模式附属模组，独立维护、构建和发布。主�
 | TaCZ | 1.1.6 或以上；构建使用已固定的 Curse Maven 文件 |
 | LR Tactical | 可选；编译兼容依赖为 0.3.0 |
 
-构建使用包含部署 API 的 CodPattern 完整分发包，默认读取 `../outputs/CDP-deployment-4d187e1/candidate/codpattern-0.11.0b.jar`，也可通过 `-PcodpatternJar=/path/to/codpattern-0.11.0b.jar` 指定同一文件。所有 Gradle 命令都支持这个参数。`gradle.properties` 记录主仓提交与 SHA-256、SHA-512。ForgeGradle 先核对 Manifest、API 类、JarJar 元数据和两份摘要，再按含摘要的本地 Ivy 坐标重映射。切换候选时同时更新摘要和提交记录。运行范围为 `[0.11.0b,)`，原始版同版本主包不包含新 API。
+构建使用包含部署 API 的 CodPattern 完整分发包，默认读取 `../outputs/CDP-deployment-c7b2252/candidate/codpattern-0.11.0b.jar`，也可通过 `-PcodpatternJar=/path/to/codpattern-0.11.0b.jar` 指定同一文件。所有 Gradle 命令都支持这个参数。`gradle.properties` 记录主仓提交与 SHA-256、SHA-512。ForgeGradle 先核对 Manifest、API 类、JarJar 元数据和两份摘要，再按含摘要的本地 Ivy 坐标重映射。切换候选时同时更新摘要和提交记录。运行范围为 `[0.11.0b,)`，原始版同版本主包不包含新 API。
 
 ## 独立构建
 

@@ -20,7 +20,7 @@ import net.minecraft.world.phys.BlockHitResult;
 
 public final class ZombiesPowerSwitchBlock extends Block {
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
-    public static final BooleanProperty POWERED = BooleanProperty.create("powered");
+    public static final BooleanProperty POWERED = BlockStateProperties.POWERED;
 
     public ZombiesPowerSwitchBlock(Properties properties) {
         super(properties);

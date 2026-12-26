@@ -158,12 +158,8 @@ public class ZombiesMapData {
                 .build();
 
         event.registerMapData(MapData.class, new com.cdp.codpattern.config.storage.MapStorageRegistration(
-                BuiltInGameModes.ZOMBIES, "codpattern_zombies", "zombies", java.util.List.of("zombies"), json -> {
-                    saveHolder.decodeFromJson(json);
-                    if (json.has("gameType") && !"zombies".equals(json.get("gameType").getAsString())) {
-                        throw new IllegalArgumentException("Wrong map mode");
-                    }
-                }, new com.cdp.codpattern.config.storage.MapStorageRegistration.LegacyRules(
+                BuiltInGameModes.ZOMBIES, "codpattern_zombies", "zombies", java.util.List.of("zombies"),
+                ZombiesDefinitionPolicy.INSTANCE, new com.cdp.codpattern.config.storage.MapStorageRegistration.LegacyRules(
                         "serverconfig/codpattern/zombies_rules",
                         com.cdp.codpattern.config.zombies.ZombiesConfigPaths::safeMapConfigName,
                         com.cdp.codpattern.config.zombies.ZombiesStorageMigration::validate)), saveHolder);
@@ -189,7 +185,8 @@ public class ZombiesMapData {
 
     private static void saveAllMaps(FPSMDataManager manager) {
         FpsMatchMapRegistry.listMaps(BuiltInGameModes.ZOMBIES)
-                .forEach(map -> PERSISTENCE_PROVIDER.save(map, manager));
+                .forEach(map -> manager.saveMapInBatch(BuiltInGameModes.ZOMBIES, map.getMapName(),
+                        () -> PERSISTENCE_PROVIDER.save(map, manager)));
     }
 
     public static MapData mapToData(ZombiesMap map) {
@@ -267,7 +264,11 @@ public class ZombiesMapData {
             if (!data.levelName().equals(level.dimension().location().toString())) {
                 throw new IllegalArgumentException("Map dimension changed during rename");
             }
-            return createMap(level, toCommonData(data), toPayload(data));
+            var original = FpsMatchMapRegistry.findByName(BuiltInGameModes.ZOMBIES, definition.get("mapName").getAsString())
+                    .filter(ZombiesMap.class::isInstance).map(ZombiesMap.class::cast).orElseThrow();
+            var replacement = new ZombiesMap(level, data.mapName(), data.areaData(), original.serverConfig());
+            applyPayload(replacement, toPayload(data));
+            return replacement;
         }
 
         @Override

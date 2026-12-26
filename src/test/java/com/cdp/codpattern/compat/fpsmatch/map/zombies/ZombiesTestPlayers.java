@@ -40,7 +40,21 @@ final class ZombiesTestPlayers {
         var level = helper.getLevel();
         var id = UUID.randomUUID();
         var player = new ServerPlayer(level.getServer(), level, new GameProfile(id, "z-" + id.toString().substring(0, 8)));
-        player.connection = new ServerGamePacketListenerImpl(level.getServer(), new Connection(PacketFlow.SERVERBOUND), player) {
+        connect(player);
+        var spawn = helper.absolutePos(new BlockPos(1, 2, 1));
+        level.setBlockAndUpdate(spawn.below(), Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(spawn, Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(spawn.above(), Blocks.AIR.defaultBlockState());
+        player.moveTo(spawn.getX() + .5, spawn.getY(), spawn.getZ() + .5, 0, 0);
+        return player;
+    }
+
+    static void connect(ServerPlayer player) {
+        player.connection = new ServerGamePacketListenerImpl(player.server, new Connection(PacketFlow.SERVERBOUND) {
+            @Override public void send(Packet<?> packet) {}
+            @Override public void send(Packet<?> packet, PacketSendListener callback) {}
+            @Override public boolean isConnected() { return true; }
+        }, player) {
             @Override public void send(Packet<?> packet) {}
             @Override public void send(Packet<?> packet, PacketSendListener callback) {}
             @Override public void teleport(double x, double y, double z, float yaw, float pitch) { player.moveTo(x,y,z,yaw,pitch); }
@@ -48,11 +62,5 @@ final class ZombiesTestPlayers {
                 player.moveTo(x,y,z,yaw,pitch);
             }
         };
-        var spawn = helper.absolutePos(new BlockPos(1, 2, 1));
-        level.setBlockAndUpdate(spawn.below(), Blocks.STONE.defaultBlockState());
-        level.setBlockAndUpdate(spawn, Blocks.AIR.defaultBlockState());
-        level.setBlockAndUpdate(spawn.above(), Blocks.AIR.defaultBlockState());
-        player.moveTo(spawn.getX() + .5, spawn.getY(), spawn.getZ() + .5, 0, 0);
-        return player;
     }
 }

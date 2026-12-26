@@ -159,10 +159,24 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
     private int rosterVersion = 1;
 
     public ZombiesMap(ServerLevel serverLevel, String mapName, AreaData areaData) {
+        this(serverLevel, mapName, areaData, null);
+    }
+
+    /** Detached deployment/rename candidates must not write templates, change global caches or toggle blocks. */
+    public ZombiesMap(ServerLevel serverLevel, String mapName, AreaData areaData, ZombiesServerConfig previous) {
         super(serverLevel, mapName, areaData);
         addTeam(ZombiesTeamNames.SURVIVORS, SURVIVOR_LIMIT);
         this.roomId = RoomId.of(BuiltInGameModes.ZOMBIES, mapName);
-        loadStartupConfigs(serverLevel == null ? null : serverLevel.getServer());
+        if (previous == null) {
+            loadStartupConfigs(serverLevel == null ? null : serverLevel.getServer());
+        } else {
+            serverConfig = new ZombiesServerConfig(mapName, previous.room(), previous.weaponRules(),
+                    previous.weaponWall(), previous.mysteryBox(), previous.backpack(), previous.getBarrierGroups(),
+                    previous.validationIssues());
+            rulesConfig = serverConfig.legacyRulesConfig();
+            rulesValidationIssues = List.copyOf(serverConfig.validationIssues());
+            mysteryBoxConfig = serverConfig.getMysteryBox();
+        }
         this.runtimeState = new ZombiesRoomRuntimeState(roomId);
         this.playerStateService = new ZombiesPlayerStateService();
         this.connectionStateService = new ZombiesConnectionStateService(playerStateService, configuredOfflineGraceTicks());
@@ -194,7 +208,10 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
                 new ZombiesPowerSwitchBlockStateService(this::levelForDimension);
         this.powerService = new ZombiesPowerService(
                 economyService,
-                powered -> powerSwitchBlockStateService.setPowered(runtimeObjects().powerSwitch(), powered));
+                powered -> {
+                    if (getServerLevel() != null && com.phasetranscrystal.fpsmatch.core.FPSMCore.getInstance().isRegistered(this))
+                        powerSwitchBlockStateService.setPowered(runtimeObjects().powerSwitch(), powered);
+                });
         this.buffService = new ZombiesBuffService(economyService, powerService);
         this.buffRuntimeEffectService = new ZombiesBuffRuntimeEffectService(playerStateService);
         this.intermissionRespawnService = new ZombiesIntermissionRespawnService(playerStateService, buffService);

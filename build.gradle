@@ -309,6 +309,7 @@ tasks.register('syncZombiesDeployGameTestClasses', Sync) {
         from sourceSets.test.output.classesDirs
         include 'com/cdp/codpattern/app/zombies/deploy/**'
         include 'com/cdp/codpattern/compat/fpsmatch/map/zombies/**'
+        include 'com/cdp/codpattern/compat/fpsmatch/data/zombies/**'
         if (navigationLongRange || navigationRetarget || navigationShapes) {
             include 'com/cdp/codpattern/app/zombies/gametest/ZombiesNavigationTestWave*'
         }
@@ -497,7 +498,7 @@ tasks.register('auditNavigationComplexMspt') {
     }
 }
 
-def host = file(findProperty('codpatternJar') ?: "../outputs/CDP-deployment-4d187e1/candidate/codpattern-${codpattern_version}.jar")
+def host = file(findProperty('codpatternJar') ?: "../outputs/CDP-deployment-c7b2252/candidate/codpattern-${codpattern_version}.jar")
 if (!host.isFile()) throw new GradleException("Supply -PcodpatternJar=<CodPattern ${codpattern_version} distribution JAR>")
 new java.util.jar.JarFile(host).withCloseable { jar ->
     def attrs = jar.manifest?.mainAttributes

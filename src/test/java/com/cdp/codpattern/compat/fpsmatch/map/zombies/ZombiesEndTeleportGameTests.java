@@ -1,6 +1,10 @@
 package com.cdp.codpattern.compat.fpsmatch.map.zombies;
 
 import com.cdp.codpattern.app.match.editor.ModeMapEditorSchemas;
+import com.cdp.codpattern.app.match.deployment.DeploymentSessionService;
+import com.cdp.codpattern.app.match.deployment.ToolKind;
+import com.cdp.codpattern.app.match.deployment.ToolSource;
+import com.cdp.codpattern.network.map.MapToolRequest;
 import com.cdp.codpattern.app.match.management.EndTeleportService;
 import com.cdp.codpattern.app.match.management.MapManagementService;
 import com.cdp.codpattern.app.match.model.RoomId;
@@ -84,6 +88,9 @@ public final class ZombiesEndTeleportGameTests {
             var request = MapAdminRequestPacket.teleport(MapAdminRequestPacket.Operation.SAVE_END_POINT,
                     UUID.randomUUID(), 1, room, before.revision(), MapAdminData.EndPoint.from(first));
             helper.assertTrue(request.process(denied).code() == MapAdminResponsePacket.Code.DENIED, "non-admin cannot edit Zombies end point");
+            helper.assertTrue(request.process(admin).code() == MapAdminResponsePacket.Code.DENIED, "missing management grant");
+            DeploymentSessionService.receive(admin, new MapToolRequest(MapToolRequest.Action.OPEN,
+                    UUID.randomUUID(), 1, ToolKind.MANAGEMENT, ToolSource.KEY, null));
             var result = request.process(admin);
             helper.assertTrue(result.code() == MapAdminResponsePacket.Code.OK, "GUI request saves Zombies end point: " + result.result());
             helper.assertTrue(request.process(admin).equals(result), "duplicate request is idempotent");
@@ -145,9 +152,11 @@ public final class ZombiesEndTeleportGameTests {
     }
 
     private static ServerPlayer player(GameTestHelper helper, boolean admin) {
-        return new ServerPlayer(helper.getLevel().getServer(), helper.getLevel(),
+        var player = new ServerPlayer(helper.getLevel().getServer(), helper.getLevel(),
                 new com.mojang.authlib.GameProfile(UUID.randomUUID(), "z-endtp-test")) {
             @Override public boolean hasPermissions(int permission) { return admin && permission <= 2; }
         };
+        ZombiesTestPlayers.connect(player);
+        return player;
     }
 }

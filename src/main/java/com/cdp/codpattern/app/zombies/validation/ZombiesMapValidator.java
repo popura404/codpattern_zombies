@@ -741,6 +741,12 @@ public final class ZombiesMapValidator {
         int maxY = Math.max(from.getY(), to.getY());
         int minZ = Math.min(from.getZ(), to.getZ());
         int maxZ = Math.max(from.getZ(), to.getZ());
+        // Never enumerate a malformed cuboid or wrap Integer.MAX_VALUE in the inclusive loops.
+        if (minX != maxX && minZ != maxZ
+                || (long) maxX - minX >= ZombiesBarrierBlockRuntimeService.MAX_HORIZONTAL_LENGTH
+                || (long) maxZ - minZ >= ZombiesBarrierBlockRuntimeService.MAX_HORIZONTAL_LENGTH
+                || (long) maxY - minY >= ZombiesBarrierBlockRuntimeService.MAX_HEIGHT
+                || maxX == Integer.MAX_VALUE || maxY == Integer.MAX_VALUE || maxZ == Integer.MAX_VALUE) return List.of();
         List<BlockPos> positions = new ArrayList<>();
         for (int x = minX; x <= maxX; x++) {
             for (int y = minY; y <= maxY; y++) {

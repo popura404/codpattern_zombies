@@ -19,10 +19,11 @@ public final class ZombiesMysteryBoxOfferService {
     private Supplier<ZombiesWeaponRulesConfig> weaponRulesSupplier = ZombiesWeaponRulesConfig::defaults;
     private final RandomGenerator random;
 
-    public ZombiesMysteryBoxOfferService() { this(ZombiesMysteryBoxRepository::getConfig, RandomGenerator.getDefault()); }
+    // Forge's Java 17 module layer may omit jdk.random. Keep the default implementation in java.base.
+    public ZombiesMysteryBoxOfferService() { this(ZombiesMysteryBoxRepository::getConfig, new java.util.Random()); }
     public ZombiesMysteryBoxOfferService(Supplier<ZombiesMysteryBoxConfig> configSupplier, RandomGenerator random) {
         this.configSupplier = configSupplier == null ? ZombiesMysteryBoxRepository::getConfig : configSupplier;
-        this.random = random == null ? RandomGenerator.getDefault() : random;
+        this.random = random == null ? new java.util.Random() : random;
     }
 
     /** v1 constructor: rarity damage is resolved from weapon_rules.json. */

@@ -30,14 +30,12 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.random.RandomGenerator;
 
 /** Exercises the actual map/service/team wiring without running a wave or teleporting a player. */
 public final class ZombiesPlayerSpawnRuntimeGameTestSupport {
     private ZombiesPlayerSpawnRuntimeGameTestSupport() {}
 
     public static void run(ServerLevel level) throws Exception {
-        initializeJdkRandomProviders();
         String mapName = "player-spawn-runtime-" + UUID.randomUUID();
         ZombiesMap map = new ZombiesMap(level, mapName,
                 new AreaData(new BlockPos(-16, 0, -16), new BlockPos(16, 128, 16)));
@@ -116,18 +114,6 @@ public final class ZombiesPlayerSpawnRuntimeGameTestSupport {
         }
     }
 
-    private static void initializeJdkRandomProviders() {
-        // JDK 17 caches ServiceLoader providers on first use. Forge's transforming
-        // context loader cannot discover jdk.random, which belongs to the system loader.
-        Thread thread = Thread.currentThread();
-        ClassLoader previous = thread.getContextClassLoader();
-        try {
-            thread.setContextClassLoader(ClassLoader.getSystemClassLoader());
-            RandomGenerator.getDefault();
-        } finally {
-            thread.setContextClassLoader(previous);
-        }
-    }
 
     private static ZombiesMapObjects objects(List<ZombiesInitialSpawnData> players, ZombiesBarrierData barrier, ServerLevel level) {
         return new ZombiesMapObjects(players,

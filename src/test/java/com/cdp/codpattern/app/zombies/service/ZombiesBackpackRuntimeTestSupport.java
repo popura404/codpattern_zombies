@@ -90,7 +90,6 @@ public final class ZombiesBackpackRuntimeTestSupport {
     }
 
     public static void entrypoints(GameTestHelper helper, Integer override) {
-        initializeJdkRandomProviders();
         var config = override == null ? ZombiesBackpackConfig.defaults() : parse(configJson(120, override));
         int expected = override == null ? 180 : override;
         var configReference = new AtomicReference<>(config);
@@ -282,17 +281,6 @@ public final class ZombiesBackpackRuntimeTestSupport {
     }
     private record Snapshot(int value) implements ZombiesStarterKitDistributor.StarterKitSnapshot { }
 
-    private static void initializeJdkRandomProviders() {
-        // Forge's context loader cannot discover jdk.random service providers on first access.
-        Thread thread = Thread.currentThread();
-        ClassLoader previous = thread.getContextClassLoader();
-        try {
-            thread.setContextClassLoader(ClassLoader.getSystemClassLoader());
-            java.util.random.RandomGenerator.getDefault();
-        } finally {
-            thread.setContextClassLoader(previous);
-        }
-    }
 
     private static String configJson(int fallback, Integer override) {
         JsonObject root = new JsonObject(); root.addProperty("schemaVersion", 1);

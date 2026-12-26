@@ -92,10 +92,15 @@ public final class ZombiesDeployPersistenceGameTests {
             check(service.createMap(player, stack, ZombiesDeployDraft.empty().withMapDraft(name,
                     new BlockPos(-16, 0, -16), new BlockPos(16, 256, 16))).success(), "create map");
             var map = (ZombiesMap) core.getMapByTypeWithName(BuiltInGameModes.ZOMBIES, name).orElseThrow();
+            var rulesFile = com.cdp.codpattern.config.zombies.ZombiesConfigPaths.zombiesMapBarrierGroups(player.server,name);
+            java.nio.file.Files.writeString(rulesFile, """
+                {"schemaVersion":2,"groups":{"10":{"entries":{"1":{"cost":100}},
+                 "spawnGroupChanges":{"enable":[1,2],"disable":[0]}},"20":{"entries":{"1":{"cost":250}}}}}
+                """);
             for (int index = 0; index < 2; index++) {
                 var fields = new HashMap<>(ZombiesDeployFieldSchema.defaultFields(ZombiesDeployFieldSchema.BARRIER));
                 fields.put("objectId", "linked-" + index); fields.put("group", "10");
-                fields.put("enableSpawnGroups", "1,2"); fields.put("disableSpawnGroups", "0");
+                fields.put("entryId", "1");
                 fields.put("dimension", helper.getLevel().dimension().location().toString());
                 fields.put("areaFromX", Integer.toString(index * 2)); fields.put("areaToX", Integer.toString(index * 2));
                 fields.put("interactionX", Integer.toString(index * 2));
@@ -106,11 +111,13 @@ public final class ZombiesDeployPersistenceGameTests {
             check(service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack)).success(), "save actions");
             var original = map.objects();
             var fields = new HashMap<>(ZombiesDeployTool.getDraft(stack).fields());
-            fields.put("enableSpawnGroups", ""); fields.put("disableSpawnGroups", "");
+            fields.put("group", "20");
             var updated = service.updateObject(player, stack, ZombiesDeployTool.getDraft(stack).withFields(fields)).value().orElseThrow();
-            check(updated.undoCount() == 3, "synchronizing peers is one history entry");
+            check(updated.undoCount() == 3, "changing a binding is one history entry");
             check(service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack)).success(), "save empty actions");
-            check(map.objects().barriers().stream().allMatch(barrier -> barrier.spawnGroupChanges().referencedGroups().isEmpty()), "all peers explicitly cleared");
+            var resolved = map.barrierGroupRulesForPreview().resolveObjects(map.objects());
+            check(!resolved.barriers().get(0).spawnGroupChanges().referencedGroups().isEmpty()
+                    && resolved.barriers().get(1).spawnGroupChanges().referencedGroups().isEmpty(), "one peer moved to empty rules");
             var undone = service.undoLast(player, stack, ZombiesDeployTool.getDraft(stack), updated.revision()).value().orElseThrow();
             check(undone.redoCount() == 1, "whole group is undone together");
             var redone = service.redoLast(player, stack, ZombiesDeployTool.getDraft(stack), undone.revision()).value().orElseThrow();
@@ -122,7 +129,8 @@ public final class ZombiesDeployPersistenceGameTests {
             check(core.unregisterMap(map), "unregister before disk reload");
             core.getFPSMDataManager().readData();
             var loaded = (ZombiesMap) core.getMapByTypeWithName(BuiltInGameModes.ZOMBIES, name).orElseThrow();
-            check(loaded != map && loaded.objects().equals(original), "disk reload preserves complete action sets");
+            check(loaded != map && loaded.barrierGroupRulesForPreview().resolveObjects(loaded.objects())
+                    .equals(map.barrierGroupRulesForPreview().resolveObjects(original)), "disk reload preserves actions and entry bindings");
             helper.succeed();
         } catch (Throwable error) {
             error.printStackTrace(); helper.fail("Spawn action persistence: " + error);

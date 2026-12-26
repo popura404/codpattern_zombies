@@ -42,15 +42,22 @@ public final class ZombiesSpawnGroupGameTests {
                 new ZombiesZombieSpawnData("spawn-zero", 0, 1, helper.getLevel().dimension(), pos, 0, 0),
                 new ZombiesZombieSpawnData("spawn-one", 1, 1, helper.getLevel().dimension(), pos, 0, 0),
                 new ZombiesZombieSpawnData("spawn-two-disabled", 2, 0, helper.getLevel().dimension(), pos, 0, 0));
-        var switchGroups = new ZombiesSpawnGroupChanges(Set.of(1, 2), Set.of(0));
-        var first = new ZombiesBarrierData("a", 10, 100, true, helper.getLevel().dimension(), pos, pos.above(), pos).withSpawnGroupChanges(switchGroups);
-        var peer = new ZombiesBarrierData("b", 10, 100, true, helper.getLevel().dimension(), pos, pos.above(), pos).withSpawnGroupChanges(switchGroups);
-        var restore = new ZombiesBarrierData("restore", 20, 100, true, helper.getLevel().dimension(), pos, pos.above(), pos)
-                .withSpawnGroupChanges(new ZombiesSpawnGroupChanges(Set.of(0), Set.of(1, 2)));
-        var expensive = new ZombiesBarrierData("expensive", 30, 5_000, true, helper.getLevel().dimension(), pos, pos.above(), pos).withSpawnGroupChanges(switchGroups);
-        var unknown = new ZombiesBarrierData("unknown", 40, 100, true, helper.getLevel().dimension(), pos, pos.above(), pos)
-                .withSpawnGroupChanges(new ZombiesSpawnGroupChanges(Set.of(99), Set.of()));
-        var plain = new ZombiesBarrierData("plain", 50, 100, true, helper.getLevel().dimension(), pos, pos.above(), pos);
+        var rules = com.cdp.codpattern.config.zombies.ZombiesBarrierGroupsConfig.parse("""
+          {"schemaVersion":2,"groups":{
+            "10":{"entries":{"1":{"cost":100}},"spawnGroupChanges":{"enable":[1,2],"disable":[0]}},
+            "20":{"entries":{"1":{"cost":100}},"spawnGroupChanges":{"enable":[0],"disable":[1,2]}},
+            "30":{"entries":{"1":{"cost":5000}}},
+            "40":{"entries":{"1":{"cost":100}},"spawnGroupChanges":{"enable":[99]}},
+            "50":{"entries":{"1":{"cost":100}}}}}
+          """,java.nio.file.Path.of("barrier_groups.json"));
+        java.util.function.BiFunction<String,Integer,ZombiesBarrierData> entrance = (id,group) ->
+                new ZombiesBarrierData(id,group,-1,true,helper.getLevel().dimension(),pos,pos.above(),pos).withEntryId(1);
+        var first = entrance.apply("a",10);
+        var peer = entrance.apply("b",10);
+        var restore = entrance.apply("restore",20);
+        var expensive = entrance.apply("expensive",30);
+        var unknown = entrance.apply("unknown",40);
+        var plain = entrance.apply("plain",50);
         var barriers = List.of(first, peer, restore, expensive, unknown, plain);
         store.resetBarriers(barriers);
         int[] notifications = {0};
@@ -59,7 +66,7 @@ public final class ZombiesSpawnGroupGameTests {
                     notifications[0]++;
                     check(players.get(player.getUUID()).orElseThrow().displayPoints() == 1_000 - notifications[0] * 100,
                             "notifications must run after deducting points");
-                }, () -> spawns);
+                }, () -> spawns, () -> rules);
         var entities = new ArrayList<Mob>();
         try {
             check(!service.purchase(player, expensive).success(), "insufficient funds reject purchase");
@@ -80,6 +87,7 @@ public final class ZombiesSpawnGroupGameTests {
             var state = new ZombiesWaveRuntimeState();
             state.beginTargetWave(wave);
             var spawnService = new ZombiesMobSpawnService(ModeEntityOwnershipRegistry.instance(), null, ZombiesRulesConfig.SpawnPointWeighting::new);
+            spawnService.configureNavigationContext(room, helper.getLevel(), new net.minecraft.world.phys.AABB(pos).inflate(8));
             var spawned = spawnService.spawnNext(room, helper.getLevel(), objects, state, wave, groups.snapshot());
             check(spawned.spawned() && spawned.spawnObjectId().orElseThrow().equals("spawn-zero"), "initial group produces a real mob");
             entities.add(spawned.entity().orElseThrow());

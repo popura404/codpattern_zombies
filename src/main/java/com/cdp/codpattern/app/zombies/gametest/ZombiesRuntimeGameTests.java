@@ -88,6 +88,8 @@ public final class ZombiesRuntimeGameTests {
         ModeEntityOwnershipRegistry.instance().clearRoom(roomId);
         ZombiesMapOccupancyService occupancyService = ZombiesMapOccupancyService.instance();
         occupancyService.forceRelease(roomId.gameType(), roomId.mapName());
+        var termination = com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService.get(helper.getLevel().getServer());
+        termination.begin(roomId, List.of(), null);
         ZombiesServiceResult<Void> acquireResult = occupancyService.acquire(roomId);
         helper.assertTrue(acquireResult.success(), "GameTest setup should acquire the test map occupancy");
 
@@ -103,7 +105,8 @@ public final class ZombiesRuntimeGameTests {
 
         helper.assertTrue(cleanupResult.success(), "cleanup should succeed");
         ZombiesCleanupService.CleanupSummary summary = cleanupResult.value().orElseThrow();
-        helper.assertTrue(summary.occupancyReleased(), "cleanup should release map occupancy");
+        helper.assertFalse(summary.occupancyReleased(), "cleanup hooks cannot release a live host lease");
+        finishTestRoom(helper, roomId);
         helper.assertFalse(occupancyService.isOccupied(roomId), "test map should not stay occupied after cleanup");
         helper.assertTrue(hooks.clearHooksRan(), "cleanup should call every runtime clear hook");
         helper.succeed();
@@ -136,8 +139,10 @@ public final class ZombiesRuntimeGameTests {
             helper.assertTrue(cleanupResult.success(), "entity cleanup should succeed");
             ZombiesCleanupService.CleanupSummary summary = cleanupResult.value().orElseThrow();
             helper.assertTrue(summary.entities().registeredEntries() == 1, "cleanup should inspect one room entity");
-            helper.assertTrue(summary.entities().removedEntities() == 1, "cleanup should remove the registered room entity");
-            helper.assertTrue(summary.entities().missingEntities() == 0, "registered entity should be present in the level");
+            helper.assertTrue(summary.entities().removedEntities() == 0, "hook cleanup must retain evidence until the entity phase");
+            var removed = cleanupService.cleanupEntities(roomId, dimension -> helper.getLevel());
+            helper.assertTrue(removed.removedEntities() == 1, "entity phase removes the registered room entity");
+            helper.assertTrue(removed.missingEntities() == 0, "registered entity should be present in the level");
             helper.assertTrue(sameRoomZombie.isRemoved(), "same-room zombie should be removed");
             helper.assertFalse(otherRoomZombie.isRemoved(), "other-room zombie should not be removed");
             helper.assertTrue(ownershipRegistry.entitiesInRoom(roomId).isEmpty(), "same-room ownership should be cleared");
@@ -172,6 +177,8 @@ public final class ZombiesRuntimeGameTests {
             otherZombiesNpc = helper.spawnWithNoFreeWill(EntityType.ZOMBIE, new Vec3(4.0D, 2.0D, 2.0D));
             otherModeNpc = helper.spawnWithNoFreeWill(EntityType.ZOMBIE, new Vec3(6.0D, 2.0D, 2.0D));
             ownershipRegistry.register(targetRoom, targetZombie);
+            // Legacy residue predates the host generation tag. Active-generation mobs must not be reclaimed here.
+            targetZombie.getPersistentData().remove("codpattern_match_generation");
             ownershipRegistry.register(otherZombiesRoom, otherZombiesNpc);
             ownershipRegistry.register(otherModeRoom, otherModeNpc);
             activeMobCounter.register(targetRoom, targetZombie.getUUID());
@@ -237,9 +244,14 @@ public final class ZombiesRuntimeGameTests {
             otherModeNpc = helper.spawnWithNoFreeWill(EntityType.ZOMBIE, new Vec3(6.0D, 2.0D, 2.0D));
             ownershipRegistry.register(firstZombiesRoom, firstZombie);
             ownershipRegistry.register(secondZombiesRoom, secondZombie);
+            firstZombie.getPersistentData().remove("codpattern_match_generation");
+            secondZombie.getPersistentData().remove("codpattern_match_generation");
             ownershipRegistry.register(otherModeRoom, otherModeNpc);
             activeMobCounter.register(firstZombiesRoom, firstZombie.getUUID());
             activeMobCounter.register(secondZombiesRoom, secondZombie.getUUID());
+            var termination = com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService.get(helper.getLevel().getServer());
+            termination.begin(firstZombiesRoom, List.of(), null);
+            termination.begin(secondZombiesRoom, List.of(), null);
             occupancyService.acquire(firstZombiesRoom);
             occupancyService.acquire(secondZombiesRoom);
 
@@ -263,6 +275,10 @@ public final class ZombiesRuntimeGameTests {
                     "other mode ownership should remain in the global registry");
             helper.assertTrue(activeMobCounter.totalCount() == 0,
                     "server startup cleanup should clear zombies active counters");
+            for (var room : List.of(firstZombiesRoom,secondZombiesRoom)) {
+                helper.assertTrue(occupancyService.isOccupied(room),"legacy cleanup cannot release leases owned by another generation");
+                finishTestRoom(helper, room);
+            }
             helper.assertFalse(occupancyService.isOccupied(firstZombiesRoom),
                     "server startup cleanup should clear zombies map occupancy");
             helper.assertFalse(occupancyService.isOccupied(secondZombiesRoom),
@@ -641,7 +657,7 @@ public final class ZombiesRuntimeGameTests {
                     helper.absolutePos(new BlockPos(1, 1, 1)),
                     helper.absolutePos(new BlockPos(1, 3, 1)),
                     helper.absolutePos(new BlockPos(1, 2, 1)),
-                    "minecraft:tripwire_hook{CustomModelData:1}");
+                    "minecraft:tripwire_hook{CustomModelData:1}").withEntryId(1);
             ZombiesPlayerStateService playerStateService = new ZombiesPlayerStateService();
             ZombiesEconomyService economyService = new ZombiesEconomyService(playerStateService);
             economyService.addPoints(player.getUUID(), 1_000.0D);
@@ -655,7 +671,11 @@ public final class ZombiesRuntimeGameTests {
                     objectStateStore,
                     new ZombiesActiveSpawnGroupService(),
                     ignored -> true,
-                    () -> ZombiesGamePhase.WAVE_ACTIVE);
+                    () -> ZombiesGamePhase.WAVE_ACTIVE, ignored -> {}, List::of,
+                    () -> com.cdp.codpattern.config.zombies.ZombiesBarrierGroupsConfig.parse("""
+                        {"schemaVersion":2,"groups":{"2":{"entries":{"1":{
+                         "cost":750,"requiredItem":"minecraft:tripwire_hook{CustomModelData:1}"}}}}}
+                        """, java.nio.file.Path.of("barrier_groups.json")));
 
             ZombiesServiceResult<ZombiesBarrierService.BarrierPurchaseResult> missing =
                     service.purchase(player, barrier);
@@ -821,6 +841,8 @@ public final class ZombiesRuntimeGameTests {
                     Optional.empty());
             ZombiesPowerService powerService = new ZombiesPowerService(economyService);
             ZombiesObjectStateStore objectStateStore = new ZombiesObjectStateStore(powerService::isPowerOn);
+            helper.getLevel().setBlockAndUpdate(absolutePos,
+                    com.cdp.codpattern.common.block.CodPatternBlockRegister.ZOMBIES_AMMO_BOX.get().defaultBlockState());
             objectStateStore.resetObjects(List.of(), List.of(), List.of(ammoBox), List.of());
             ZombiesObjectInteractionService interactionService = objectInteractionService(
                     roomId,
@@ -922,6 +944,21 @@ public final class ZombiesRuntimeGameTests {
             player.discard();
         }
         helper.succeed();
+    }
+
+    private static void finishTestRoom(GameTestHelper helper, RoomId id) {
+        var termination = com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService.get(helper.getLevel().getServer());
+        helper.assertFalse(termination.releaseLease(id, termination.generation(id)), "cleanup must finish before release");
+        var map = new com.cdp.codpattern.compat.fpsmatch.map.zombies.ZombiesMap(helper.getLevel(), id.mapName(),
+                new com.phasetranscrystal.fpsmatch.core.data.AreaData(BlockPos.ZERO, new BlockPos(8, 8, 8)));
+        var core = com.phasetranscrystal.fpsmatch.core.FPSMCore.getInstance();
+        core.registerMap(map.getGameType(), map);
+        try {
+            termination.finishNormally(map);
+        } finally {
+            core.unregisterMap(map);
+            map.getMapTeams().retireCreatedScoreboardTeams();
+        }
     }
 
     private static RoomId roomId(String mapName) {

@@ -58,36 +58,33 @@ public final class ZombiesSpawnGroupChangesCompatTest {
 
     public static void runRuntime() {
         main(new String[0]);
-        var first = edit(ZombiesMapObjects.EMPTY, ZombiesDeployObjectEditor.Operation.ADD, -1,
-                Map.of("objectId", "door-a", "group", "10", "enableSpawnGroups", "2,1", "disableSpawnGroups", "0"));
-        check(first.success(), "first barrier parses");
-        var second = edit(first.objects(), ZombiesDeployObjectEditor.Operation.ADD, -1,
-                Map.of("objectId", "door-b", "group", "10", "enableSpawnGroups", "3", "disableSpawnGroups", "0;2"));
-        check(second.success(), "second barrier parses");
-        var changes = new ZombiesSpawnGroupChanges(Set.of(3), Set.of(0, 2));
-        check(second.objects().barriers().stream().allMatch(barrier -> barrier.spawnGroupChanges().equals(changes)),
-                "one edit synchronizes the whole linked group");
-        var clearFields = new LinkedHashMap<>(second.fields());
-        clearFields.put("enableSpawnGroups", ""); clearFields.put("disableSpawnGroups", " ");
-        var clear = edit(second.objects(), ZombiesDeployObjectEditor.Operation.UPDATE, 1, clearFields);
-        check(clear.success() && clear.objects().barriers().stream().allMatch(barrier -> barrier.spawnGroupChanges().equals(ZombiesSpawnGroupChanges.NONE)),
-                "explicit empty fields overwrite previous actions on the whole group");
-        check(clear.fields().get("enableSpawnGroups").isEmpty(), "empty list survives field roundtrip");
-        var movedFields = new LinkedHashMap<>(second.fields());
-        movedFields.put("group", "20"); movedFields.put("enableSpawnGroups", "0"); movedFields.put("disableSpawnGroups", "3");
-        var moved = edit(second.objects(), ZombiesDeployObjectEditor.Operation.UPDATE, 1, movedFields);
-        check(moved.success() && moved.objects().barriers().get(0).spawnGroupChanges().equals(changes), "moving groups leaves old peers unchanged");
-        var copied = edit(moved.objects(), ZombiesDeployObjectEditor.Operation.DUPLICATE, 1, Map.of());
-        check(copied.success() && copied.objects().barriers().get(2).spawnGroupChanges().equals(moved.objects().barriers().get(1).spawnGroupChanges()),
-                "copy preserves actions");
-        var invalidFields = new LinkedHashMap<>(second.fields());
-        invalidFields.put("disableSpawnGroups", "3");
-        var invalid = edit(second.objects(), ZombiesDeployObjectEditor.Operation.UPDATE, 1, invalidFields);
-        check(!invalid.success() && invalid.objects().equals(second.objects()), "conflict cannot partially mutate peers");
-
+        var denied = edit(ZombiesMapObjects.EMPTY,ZombiesDeployObjectEditor.Operation.ADD,-1,
+                Map.of("objectId","door-a","group","10","enableSpawnGroups","3","disableSpawnGroups","0;2"));
+        check(!denied.success() && "field.barrier_rules_file_only".equals(denied.code()), "inline actions are rejected");
+        var first = edit(ZombiesMapObjects.EMPTY,ZombiesDeployObjectEditor.Operation.ADD,-1,
+                Map.of("objectId","door-a","group","10","entryId","1"));
+        check(first.success(), "first binding parses");
+        var second = edit(first.objects(),ZombiesDeployObjectEditor.Operation.ADD,-1,
+                Map.of("objectId","door-b","group","10","entryId","1"));
+        check(second.success(), "linked binding parses");
+        var rules = com.cdp.codpattern.config.zombies.ZombiesBarrierGroupsConfig.parse("""
+            {"schemaVersion":2,"groups":{"10":{"entries":{"1":{"cost":100}},
+             "spawnGroupChanges":{"enable":[3],"disable":[0,2]}},"20":{"entries":{"1":{"cost":300}}}}}
+            """,java.nio.file.Path.of("barrier_groups.json"));
+        var changes = new ZombiesSpawnGroupChanges(Set.of(3),Set.of(0,2));
+        var resolved = rules.resolveObjects(second.objects());
+        check(resolved.barriers().stream().allMatch(b -> b.spawnGroupChanges().equals(changes)),
+                "one rule defines both peers");
+        var moved = edit(second.objects(),ZombiesDeployObjectEditor.Operation.UPDATE,1,
+                Map.of("objectId","door-b","group","20","entryId","1"));
+        check(moved.success() && rules.resolveObjects(moved.objects()).barriers().get(0).spawnGroupChanges().equals(changes),
+                "moving a peer leaves its original group intact");
+        var copied = edit(moved.objects(),ZombiesDeployObjectEditor.Operation.DUPLICATE,1,Map.of());
+        check(copied.success() && copied.objects().barriers().get(2).entryId()==1, "copy preserves binding");
         var codec = ZombiesMapObjects.CODEC.codec();
         var json = codec.encodeStart(JsonOps.INSTANCE, second.objects()).result().orElseThrow();
-        check(codec.parse(JsonOps.INSTANCE, json).result().orElseThrow().equals(second.objects()), "map JSON roundtrip preserves group actions");
+        check(!json.toString().contains("spawnGroupChanges") && rules.resolveObjects(
+                codec.parse(JsonOps.INSTANCE,json).result().orElseThrow()).equals(resolved), "reload resolves linked actions");
         var barrierJson = ZombiesBarrierData.CODEC.encodeStart(JsonOps.INSTANCE, second.objects().barriers().get(0)).result().orElseThrow().getAsJsonObject();
         barrierJson.remove("spawnGroupChanges");
         check(ZombiesBarrierData.CODEC.parse(JsonOps.INSTANCE, barrierJson).result().orElseThrow().spawnGroupChanges().equals(ZombiesSpawnGroupChanges.NONE),
@@ -96,7 +93,7 @@ public final class ZombiesSpawnGroupChangesCompatTest {
         var spawnJson = ZombiesZombieSpawnData.CODEC.encodeStart(JsonOps.INSTANCE, spawn).result().orElseThrow().getAsJsonObject();
         spawnJson.remove("group");
         check(ZombiesZombieSpawnData.CODEC.parse(JsonOps.INSTANCE, spawnJson).result().orElseThrow().group() == 0, "default spawn group zero");
-        var snapshot = ZombiesMapSnapshot.fromMapObjects(RoomId.of("zombies", "group-validation"), "group-validation", false, second.objects());
+        var snapshot = ZombiesMapSnapshot.fromMapObjects(RoomId.of("zombies", "group-validation"), "group-validation", false, resolved);
         check(snapshot.barriers().get(0).spawnGroupChanges().equals(changes), "validation snapshot retains actions");
         var report = new ZombiesMapValidator().validate(snapshot);
         check(report.issues().stream().anyMatch(issue -> issue.code().key().equals("map.unknown_spawn_group")), "unknown targets are reported by map validation");
@@ -104,7 +101,7 @@ public final class ZombiesSpawnGroupChangesCompatTest {
                 .mapToObj(group -> new ZombiesZombieSpawnData("spawn-" + group, group, group == 2 ? 0 : 1,
                         Level.OVERWORLD, new BlockPos(group, 64, 0), 0, 0)).toList();
         var validObjects = new ZombiesMapObjects(List.of(new com.cdp.codpattern.app.zombies.map.object.ZombiesInitialSpawnData(
-                Level.OVERWORLD, new BlockPos(8, 64, 0), 0, 0)), spawns, second.objects().barriers(),
+                Level.OVERWORLD, new BlockPos(8, 64, 0), 0, 0)), spawns, resolved.barriers(),
                 List.of(), List.of(), List.of(), java.util.Optional.empty(), List.of(), List.of(), List.of(), List.of());
         var validReport = new ZombiesMapValidator().validate(ZombiesMapSnapshot.fromMapObjects(
                 RoomId.of("zombies", "valid-groups"), "valid-groups", false, validObjects));

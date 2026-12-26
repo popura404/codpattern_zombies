@@ -3,9 +3,14 @@ package com.cdp.codpattern.app.zombies.deploy.v2;
 import com.cdp.codpattern.app.match.deployment.api.DeploymentData.Element;
 import com.cdp.codpattern.app.match.deployment.api.DeploymentResources;
 import com.cdp.codpattern.app.match.deployment.api.DeploymentWriter;
+import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
+import com.cdp.codpattern.compat.fpsmatch.data.zombies.ZombiesDefinitionPolicy;
+import com.cdp.codpattern.compat.fpsmatch.data.zombies.ZombiesMapData.MapData;
+import com.google.gson.JsonObject;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.*;
+import java.util.function.Function;
 
 /** Native object IDs are also the durable ownership keys. No direct level writes. */
 enum ZombiesFacilities implements DeploymentResources {
@@ -29,6 +34,25 @@ enum ZombiesFacilities implements DeploymentResources {
         for (String block : BLOCKS.values()) for (String facing : ZombiesDeployment.FACING)
             result.put(block + "_" + facing, facing);
         return result;
+    }
+
+    // Erased JDK signature keeps the provider loadable on hosts predating managed identity changes.
+    public Optional<Function<JsonObject, List<Placement>>> managementLayout() {
+        return Optional.of(definition -> {
+            String dimension = definition.get("levelName").getAsString();
+            for (String layer : BLOCKS.keySet()) {
+                for (var row : ZombiesDefinitionPolicy.records(definition, layer)) {
+                    if (layer.equals("powerSwitch") && row.has("block")
+                            && !"codpattern:zombies_power_switch".equals(row.get("block").getAsString()))
+                        throw new IllegalArgumentException("Unsupported power switch material");
+                    if (!dimension.equals(row.get("dimension").getAsString()))
+                        throw new IllegalArgumentException("Facility dimension differs from map");
+                }
+            }
+            // Use the same normalization of legacy facings, object IDs and omitted fields as the reader.
+            var canonical = MapDefinitionCodec.encode(MapData.CODEC, MapDefinitionCodec.decode(MapData.CODEC, definition));
+            return placements(ZombiesEdit.read(canonical, "management"));
+        });
     }
 
     @Override public Plan prepare(DeploymentWriter.Base base, DeploymentWriter.Candidate candidate,

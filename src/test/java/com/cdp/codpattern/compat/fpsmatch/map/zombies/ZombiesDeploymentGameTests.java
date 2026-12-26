@@ -1,6 +1,7 @@
 package com.cdp.codpattern.compat.fpsmatch.map.zombies;
 
 import com.cdp.codpattern.app.match.ModeModules;
+import com.cdp.codpattern.app.match.deployment.DeploymentFacilities;
 import com.cdp.codpattern.app.match.deployment.DeploymentResult;
 import com.cdp.codpattern.app.match.deployment.api.*;
 import com.cdp.codpattern.app.match.deployment.api.DeploymentData.Element;
@@ -8,6 +9,11 @@ import com.cdp.codpattern.app.match.deployment.api.DeploymentDelta.Edit;
 import com.cdp.codpattern.app.match.deployment.api.DeploymentDelta.Key;
 import com.cdp.codpattern.app.match.deployment.api.DeploymentDescriptor.Action;
 import com.cdp.codpattern.app.match.management.EndTeleportService;
+import com.cdp.codpattern.app.match.management.MapManagementJournal;
+import com.cdp.codpattern.app.match.management.MapManagementService;
+import com.cdp.codpattern.app.match.management.MapMutationService;
+import com.cdp.codpattern.app.match.persistence.ModeMapMutationProvider;
+import com.cdp.codpattern.app.match.persistence.ModeMapPersistenceRegistry;
 import com.cdp.codpattern.app.match.model.RoomId;
 import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
 import com.cdp.codpattern.app.zombies.bootstrap.ZombiesItemRegister;
@@ -58,6 +64,32 @@ public final class ZombiesDeploymentGameTests {
                  "weaponWalls":[{"objectId":"wall","pos":[10,2,3],"dimension":"minecraft:overworld","unknown":12}],
                  "windows":[{"objectId":"hidden","dimension":"minecraft:overworld","areaFrom":[4,2,3],"extra":12}]}
                 """).getAsJsonObject();
+        var decode = provider.resources().orElseThrow().managementLayout().orElseThrow();
+        var all = document.deepCopy();
+        var kinds = List.of("ammoBoxes", "armorStations", "powerSwitch", "sodaMachines", "ultimateMachines", "mysteryBoxes");
+        int index = 0;
+        for (String kind : kinds) {
+            var row = document.getAsJsonArray("weaponWalls").get(0).getAsJsonObject().deepCopy();
+            row.addProperty("objectId", kind);
+            row.addProperty("facing", "WEST");
+            row.getAsJsonArray("pos").set(0, new com.google.gson.JsonPrimitive(10 + 2 * ++index));
+            if (kind.equals("sodaMachines")) row.addProperty("buffId", "double_health");
+            if (kind.equals("powerSwitch")) all.add(kind, row);
+            else {
+                var items = new com.google.gson.JsonArray();
+                items.add(row);
+                all.add(kind, items);
+            }
+        }
+        var physical = decode.apply(all);
+        helper.assertTrue(physical.size() == 7 && physical.stream().filter(placement -> placement.kind().endsWith("_west")).count() == 6
+                        && physical.stream().anyMatch(placement -> placement.owner().equals("wall") && placement.kind().endsWith("_north")),
+                "native layout covers seven facilities and normalizes old facings");
+        all.getAsJsonObject("powerSwitch").addProperty("block", "minecraft:stone");
+        boolean refused = false;
+        try { decode.apply(all); }
+        catch (IllegalArgumentException unknown) { refused = true; }
+        helper.assertTrue(refused, "foreign power switch is not a registered facility");
         var data = MapDefinitionCodec.decode(MapData.CODEC, document);
         var map = new ZombiesMap(helper.getLevel(), name, data.areaData());
         try {
@@ -127,6 +159,15 @@ public final class ZombiesDeploymentGameTests {
 
     @GameTest(template = "empty", batch = "zombies_publication", timeoutTicks = 300)
     public static void publishAndRejectStale(GameTestHelper helper) throws Exception {
+        publishFacility(helper, false);
+    }
+
+    @GameTest(template = "empty", batch = "zombies_recovery", timeoutTicks = 300)
+    public static void managedFacilityArchiveRecovery(GameTestHelper helper) throws Exception {
+        publishFacility(helper, true);
+    }
+
+    private static void publishFacility(GameTestHelper helper, boolean recovery) throws Exception {
         var level = helper.getLevel();
         var room = RoomId.of("zombies","Z-Publish-" + UUID.randomUUID().toString().substring(0,6));
         var p = helper.absolutePos(new BlockPos(1,2,1));
@@ -174,7 +215,11 @@ public final class ZombiesDeploymentGameTests {
                         actual.objects().weaponWalls().size()==1, "published runtime equals persisted");
                 DeploymentAccess.close(editor,a);
                 DeploymentAccess.close(other,b);
-                exerciseDedicatedTool(helper,editor,room,p);
+                if (recovery) {
+                    level.removePlayerImmediately(editor, Entity.RemovalReason.DISCARDED);
+                    exerciseArchiveRecovery(helper, actual, room, p);
+                    helper.succeed();
+                } else exerciseDedicatedTool(helper,editor,room,p);
             } catch (java.io.IOException failure) {
                 throw new IllegalStateException(failure);
             }
@@ -228,8 +273,112 @@ public final class ZombiesDeploymentGameTests {
                         "map created through host queue " + (receipt == null ? "none" : receipt.code()));
                 service.clear(editor);
                 helper.getLevel().removePlayerImmediately(editor, Entity.RemovalReason.DISCARDED);
+                try { exerciseFacilityManagement(helper, room, pos); }
+                catch (java.io.IOException failure) { throw new IllegalStateException(failure); }
                 helper.succeed();
             });
         });
+    }
+
+    private static void exerciseFacilityManagement(GameTestHelper helper, RoomId room, BlockPos pos)
+            throws java.io.IOException {
+        var level = helper.getLevel();
+        var server = level.getServer();
+        var storage = ServerMapStorage.get(server);
+        var root = storage.paths().map("zombies", room.mapName());
+        var target = RoomId.of("zombies", room.mapName() + "-new");
+        var destination = storage.paths().map("zombies", target.mapName());
+        var sourceManifest = root.resolve("deployment/owned.json");
+        var text = Files.readString(sourceManifest);
+        var facility = level.getBlockState(pos);
+        var detail = MapManagementService.detail(server, room).orElseThrow();
+        helper.assertTrue(detail.summary().canRename() && detail.summary().canDelete(),
+                "managed room available " + detail.summary());
+        var bad = JsonParser.parseString(text).getAsJsonObject();
+        bad.getAsJsonObject("manifest").getAsJsonObject("room").addProperty("mapName", target.mapName());
+        Files.writeString(sourceManifest, bad.toString());
+        var conflict = MapMutationService.rename(server, room, MapManagementService.revision(server, room), target.mapName());
+        helper.assertTrue(conflict.outcome() == MapMutationService.Outcome.FAILED && !Files.exists(destination)
+                        && Files.readString(sourceManifest).equals(bad.toString()) && level.getBlockState(pos).equals(facility),
+                "stale ownership must not be rebound " + conflict);
+        Files.writeString(sourceManifest, text);
+        var rules = root.resolve("deployment/other.json");
+        Files.writeString(rules, "{\"external\":98}");
+        var original = JsonParser.parseString(Files.readString(root.resolve("map.json"))).getAsJsonObject();
+        original.getAsJsonArray("weaponWalls").get(0).getAsJsonObject().addProperty("extension", 17);
+        Files.writeString(root.resolve("map.json"), original.toString());
+        var renamed = MapMutationService.rename(server, room, MapManagementService.revision(server, room), target.mapName());
+        helper.assertTrue(renamed.outcome() == MapMutationService.Outcome.RENAMED && !Files.exists(root)
+                        && Files.readString(destination.resolve("deployment/other.json")).equals("{\"external\":98}")
+                        && level.getBlockState(pos).equals(facility), "rename retains the world and unrelated files " + renamed);
+        var data = JsonParser.parseString(Files.readString(destination.resolve("map.json"))).getAsJsonObject();
+        var manifest = JsonParser.parseString(Files.readString(destination.resolve("deployment/owned.json")))
+                .getAsJsonObject().getAsJsonObject("manifest");
+        helper.assertTrue(manifest.getAsJsonObject("room").get("mapName").getAsString().equals(target.mapName())
+                        && manifest.getAsJsonArray("claims").equals(JsonParser.parseString(text).getAsJsonObject()
+                                .getAsJsonObject("manifest").getAsJsonArray("claims"))
+                        && data.getAsJsonArray("weaponWalls").equals(original.getAsJsonArray("weaponWalls")),
+                "renamed ownership preserves native IDs and opaque fields");
+        String revision = MapManagementService.revision(server, target);
+        level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+        var denied = MapMutationService.delete(server, target, revision);
+        helper.assertTrue(denied.outcome() == MapMutationService.Outcome.FAILED && level.getBlockState(pos).is(Blocks.STONE)
+                        && revision.equals(MapManagementService.revision(server, target)),
+                "delete leaves third-party edits untouched " + denied);
+        level.setBlockAndUpdate(pos, facility);
+        var removed = MapMutationService.delete(server, target, revision);
+        helper.assertTrue(removed.outcome() == MapMutationService.Outcome.DELETED
+                        && !Files.exists(destination) && level.getBlockState(pos).isAir()
+                        && FPSMCore.getInstance().getMapByTypeWithName("zombies", target.mapName()).isEmpty()
+                        && !storage.blocked("zombies"),
+                "archive clears the exact owned image " + removed);
+    }
+
+    private static void exerciseArchiveRecovery(GameTestHelper helper, ZombiesMap map, RoomId room, BlockPos pos)
+            throws java.io.IOException {
+        var level = helper.getLevel();
+        var server = level.getServer();
+        var storage = ServerMapStorage.get(server);
+        var root = storage.paths().map("zombies", room.mapName());
+        var manifest = root.resolve("deployment/owned.json");
+        var original = Files.readString(manifest);
+        var image = level.getBlockState(pos);
+        var provider = (ModeMapMutationProvider) ModeMapPersistenceRegistry.find(room.gameType()).orElseThrow();
+        var journal = new MapManagementJournal(server, storage);
+        var approval = DeploymentFacilities.prepare(level, room, null, root, provider.captureDefinition(map)).approval();
+        for (boolean commit : new boolean[]{false, true}) {
+            var receipt = storage.migration().prepareArchive(room.gameType(), room.mapName());
+            var archive = java.nio.file.Path.of(receipt.target());
+            var op = journal.prepareDelete(room.gameType(), room.mapName(), receipt,
+                    map.getMapTeams().createdScoreboardTeamNames(), null, approval);
+            storage.migration().archive(receipt);
+            if (commit) {
+                helper.assertTrue(FPSMCore.getInstance().unregisterMap(map), "unregister before commit");
+                journal.commit(op);
+                provider.retire(map);
+                helper.assertTrue(level.getBlockState(pos).equals(image), "no world edits before journal recovery");
+                // A substituted block after the decision must not be accepted as the old or new image.
+                level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+                boolean rejected = false;
+                try { journal.finishCommitted(journal.read(op)); }
+                catch (java.io.IOException changed) { rejected = true; }
+                helper.assertTrue(rejected && level.getBlockState(pos).is(Blocks.STONE)
+                                && journal.read(op).state.equals("COMMITTED"), "preserve unresolved committed record");
+                level.setBlockAndUpdate(pos, image);
+            }
+            new MapManagementJournal(server, storage).recoverAll();
+            helper.assertTrue(!storage.blocked("zombies")
+                            && !Files.exists(storage.paths().metadata().resolve("management/" + op.id + ".json")),
+                    "restart path releases managed identity and journal");
+            if (commit) {
+                helper.assertTrue(!Files.exists(root) && Files.readString(archive.resolve("deployment/owned.json")).equals(original)
+                                && level.getBlockState(pos).isAir(), "committed recovery removes owned facility after archive");
+            } else {
+                helper.assertTrue(Files.readString(manifest).equals(original) && !Files.exists(archive)
+                                && level.getBlockState(pos).equals(image), "prepared recovery restores identity and image");
+            }
+        }
+        new MapManagementJournal(server, storage).recoverAll();
+        helper.assertTrue(level.getBlockState(pos).isAir() && !storage.blocked("zombies"), "second recovery is idempotent");
     }
 }

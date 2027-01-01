@@ -11,6 +11,11 @@ public final class ZombiesDeployCompatTestSuite {
         com.cdp.codpattern.app.zombies.deploy.ZombiesDeployPreviewFacingCompatTest.main(args);
         com.cdp.codpattern.app.zombies.deploy.ZombiesDeployDraftSessionCompatTest.closeWaitsForTheMatchingSuccessfulResponse();
         com.cdp.codpattern.app.zombies.deploy.ZombiesSpawnGroupChangesCompatTest.main(args);
+        FpsmToolPermissionStaticContractCompatTest.main(args);
+        FpsmToolCreativeTabStaticContractCompatTest.main(args);
+        ModeScopedToolPresentationStaticContractCompatTest.main(args);
+        com.cdp.codpattern.app.zombies.deploy.ZombiesDeployPlanStaticContractCompatTest.main(args);
+        com.cdp.codpattern.app.zombies.deploy.ZombiesDeployIssueRoutingCompatTest.main(args);
         int skipped = ZombiesCompatSuiteRunner.runAll(List.of(
                 new ZombiesCompatSuiteRunner.TestEntry("Deploy object editor static contract",
                         "com.cdp.codpattern.app.zombies.deploy.ZombiesDeployObjectEditorStaticContractCompatTest", false),

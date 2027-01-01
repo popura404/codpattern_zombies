@@ -25,8 +25,12 @@ public final class ZombiesDeployPlanStaticContractCompatTest {
     }
 
     public static void main(String[] args) throws Exception {
+        var guide = Files.readString(Path.of("doc/zombies-map-deployment.md"));
+        for (String required : List.of("1.0.1","0.4.0b","REPAIR","barrier_groups.json","windows",
+                "initialSpawns","playerSpawnGroupChanges","pricesByWeaponLevel","zombies_deploy_tool","8192"))
+            requireContains(guide,required,"deployment guide must document " + required);
         if (!Files.exists(PLAN)) {
-            System.out.println("PASS zombies deploy plan static contract compat");
+            System.out.println("PASS current deployment guide and upgrade instructions");
             return;
         }
         String plan = read(PLAN);

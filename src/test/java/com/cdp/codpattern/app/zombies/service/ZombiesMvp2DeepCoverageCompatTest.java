@@ -1,7 +1,8 @@
 package com.cdp.codpattern.app.zombies.service;
 
 import com.cdp.codpattern.app.match.model.ModeObjectState;
-import com.cdp.codpattern.app.zombies.deploy.ZombiesDeployFieldSchema;
+import static com.cdp.codpattern.app.zombies.deploy.v2.ZombiesNativeEdits.*;
+import static com.cdp.codpattern.app.match.deployment.api.DeploymentDescriptor.Action.*;
 import com.cdp.codpattern.app.zombies.map.ZombiesMapObjects;
 import com.cdp.codpattern.app.zombies.map.object.ZombiesBarrierData;
 import com.cdp.codpattern.app.zombies.map.object.ZombiesWeaponWallData;
@@ -77,7 +78,7 @@ public final class ZombiesMvp2DeepCoverageCompatTest {
         DeployEditResult originalAdd = deployEdit(
                 ZombiesMapObjects.EMPTY,
                 "ADD",
-                ZombiesDeployFieldSchema.WEAPON_WALL,
+                "weaponWalls",
                 -1,
                 weaponWallFieldsWithDeprecatedEntries("wall-rollback-original"));
         requireSuccess(originalAdd, "setup weapon_wall add should succeed");
@@ -86,7 +87,7 @@ public final class ZombiesMvp2DeepCoverageCompatTest {
         DeployEditResult pendingAdd = deployEdit(
                 original,
                 "ADD",
-                ZombiesDeployFieldSchema.WEAPON_WALL,
+                "weaponWalls",
                 -1,
                 weaponWallFieldsWithDeprecatedEntries("wall-rollback-pending"));
         requireSuccess(pendingAdd, "pending weapon_wall add should succeed before persistence");
@@ -113,7 +114,7 @@ public final class ZombiesMvp2DeepCoverageCompatTest {
         DeployEditResult add = deployEdit(
                 ZombiesMapObjects.EMPTY,
                 "ADD",
-                ZombiesDeployFieldSchema.WEAPON_WALL,
+                "weaponWalls",
                 -1,
                 weaponWallFieldsWithDeprecatedEntries("wall-list"));
 
@@ -132,7 +133,7 @@ public final class ZombiesMvp2DeepCoverageCompatTest {
         DeployEditResult update = deployEdit(
                 add.objects(),
                 "UPDATE",
-                ZombiesDeployFieldSchema.WEAPON_WALL,
+                "weaponWalls",
                 0,
                 updateFields);
 
@@ -148,7 +149,7 @@ public final class ZombiesMvp2DeepCoverageCompatTest {
         DeployEditResult add = deployEdit(
                 ZombiesMapObjects.EMPTY,
                 "ADD",
-                ZombiesDeployFieldSchema.WEAPON_WALL,
+                "weaponWalls",
                 -1,
                 weaponWallFieldsWithDeprecatedEntries("wall-invalid-list"));
         requireSuccess(add, "setup weapon_wall add should succeed");
@@ -159,7 +160,7 @@ public final class ZombiesMvp2DeepCoverageCompatTest {
         DeployEditResult invalid = deployEdit(
                 original,
                 "UPDATE",
-                ZombiesDeployFieldSchema.WEAPON_WALL,
+                "weaponWalls",
                 0,
                 badFields);
 
@@ -190,71 +191,39 @@ public final class ZombiesMvp2DeepCoverageCompatTest {
         });
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    private static DeployEditResult deployEdit(
-            ZombiesMapObjects objects,
-            String operation,
-            String objectType,
-            int selectedIndex,
-            Map<String, String> fields
-    ) {
+    private static DeployEditResult deployEdit(ZombiesMapObjects objects, String operation, String objectType,
+                                               int selectedIndex, Map<String,String> fields) {
         try {
-            Class<?> editorClass = Class.forName("com.cdp.codpattern.app.zombies.deploy.ZombiesDeployObjectEditor");
-            Class<?> operationClass = Class.forName("com.cdp.codpattern.app.zombies.deploy.ZombiesDeployObjectEditor$Operation");
-            Method edit = editorClass.getDeclaredMethod(
-                    "edit",
-                    ZombiesMapObjects.class,
-                    operationClass,
-                    String.class,
-                    int.class,
-                    Map.class);
-            edit.setAccessible(true);
-            Object rawOperation = Enum.valueOf(operationClass.asSubclass(Enum.class), operation);
-            Object rawResult = edit.invoke(null, objects, rawOperation, objectType, selectedIndex, fields);
-            return new DeployEditResult(
-                    booleanValue(rawResult, "success"),
-                    stringValue(rawResult, "code"),
-                    stringValue(rawResult, "detail"),
-                    (ZombiesMapObjects) value(rawResult, "objects"),
-                    intValue(rawResult, "selectedIndex"),
-                    stringMap(rawResult, "fields"),
-                    intValue(rawResult, "affectedCount"));
-        } catch (InvocationTargetException exception) {
-            Throwable cause = exception.getCause();
-            if (cause instanceof RuntimeException runtimeException) {
-                throw runtimeException;
+            var pos = new BlockPos(Integer.parseInt(fields.get("posX")),Integer.parseInt(fields.get("posY")),
+                    Integer.parseInt(fields.get("posZ")));
+            var base = encode(objects);
+            int index = selectedIndex;
+            if (operation.equals("ADD")) {
+                index = objects.weaponWalls().size();
+                base = update(base,edit(ADD,element(objectType,fields.get("objectId"),pos)));
             }
-            throw new AssertionError("deploy editor invocation failed", cause);
-        } catch (ReflectiveOperationException exception) {
-            throw new AssertionError("deploy editor reflection failed", exception);
+            // Legacy properties can exist on disk but are never exposed to a new editor session.
+            var row = base.getAsJsonArray(objectType).get(index).getAsJsonObject();
+            fields.forEach((key,value) -> {
+                if (!key.startsWith("pos") && !key.equals("objectId")) row.addProperty(key,value);
+            });
+            var next = get(base,objectType,index);
+            var result = update(base,edit(EDIT,next));
+            require(result.equals(base),"opaque legacy fields must stay unchanged");
+            var exported = new LinkedHashMap<String,String>();
+            next.fields().forEach((key,values) -> exported.put(key,values.get(0)));
+            exported.put("objectId",next.id());
+            exported.put("posX",Integer.toString(next.anchors().get("pos").getX()));
+            exported.put("posY",Integer.toString(next.anchors().get("pos").getY()));
+            exported.put("posZ",Integer.toString(next.anchors().get("pos").getZ()));
+            return new DeployEditResult(true,"ok","",decode(result),index,exported,1);
+        } catch (NumberFormatException failure) {
+            return new DeployEditResult(false,"field.invalid_integer",failure.getMessage(),objects,selectedIndex,fields,0);
         }
     }
 
-    private static Object value(Object target, String accessor) throws ReflectiveOperationException {
-        Method method = target.getClass().getDeclaredMethod(accessor);
-        method.setAccessible(true);
-        return method.invoke(target);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, String> stringMap(Object target, String accessor) throws ReflectiveOperationException {
-        return (Map<String, String>) value(target, accessor);
-    }
-
-    private static boolean booleanValue(Object target, String accessor) throws ReflectiveOperationException {
-        return (Boolean) value(target, accessor);
-    }
-
-    private static int intValue(Object target, String accessor) throws ReflectiveOperationException {
-        return (Integer) value(target, accessor);
-    }
-
-    private static String stringValue(Object target, String accessor) throws ReflectiveOperationException {
-        return (String) value(target, accessor);
-    }
-
     private static Map<String, String> weaponWallFieldsWithDeprecatedEntries(String objectId) {
-        Map<String, String> fields = new LinkedHashMap<>(ZombiesDeployFieldSchema.defaultFields(ZombiesDeployFieldSchema.WEAPON_WALL));
+        Map<String, String> fields = new LinkedHashMap<>();
         fields.put("objectId", objectId);
         fields.put("weaponLevel", "2");
         fields.put("levelDamageMultiplier", "1.25");

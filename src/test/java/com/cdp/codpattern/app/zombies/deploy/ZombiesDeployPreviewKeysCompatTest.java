@@ -1,45 +1,31 @@
 package com.cdp.codpattern.app.zombies.deploy;
 
-import java.util.UUID;
+import com.cdp.codpattern.app.zombies.deploy.v2.ZombiesDeploymentModule;
+import java.util.*;
 
 public final class ZombiesDeployPreviewKeysCompatTest {
-    private static final UUID PLAYER = UUID.fromString("8c56a7e6-5b9f-4d68-8f0c-6d93c48c69b1");
-
-    private ZombiesDeployPreviewKeysCompatTest() {
-    }
+    private ZombiesDeployPreviewKeysCompatTest() {}
 
     public static void main(String[] args) {
-        for (String type : new String[]{"weapon_wall", "ammo_box", "armor_station", "power_switch",
-                "soda_machine", "ultimate_machine", "mystery_box"}) {
-            String object = ZombiesDeployPreviewKeys.objectKey(PLAYER, type, 2);
-            String draft = ZombiesDeployPreviewKeys.draftKey(PLAYER, type);
-            require(ZombiesDeployPreviewKeys.modelObjectType(object, PLAYER).orElseThrow().equals(type),
-                    "saved and staged objects must retain their model type");
-            require(ZombiesDeployPreviewKeys.modelObjectType(draft, PLAYER).orElseThrow().equals(type),
-                    "active draft anchors must retain their model type");
-            require(object.startsWith(ZombiesDeployPreviewKeys.prefix(PLAYER))
-                            && draft.startsWith(ZombiesDeployPreviewKeys.prefix(PLAYER)),
-                    "prefix cleanup must remove object and active-draft models together");
-            require(ZombiesDeployPreviewKeys.modelObjectType(object + ":slotA:pos", PLAYER).isEmpty(),
-                    "capture markers must not draw duplicate models");
-            require(ZombiesDeployPreviewKeys.modelObjectType(draft + ":slotB:interaction", PLAYER).isEmpty(),
-                    "interaction positions must not draw extra models");
-            require(ZombiesDeployPreviewKeys.modelObjectType(object, new UUID(0, 0)).isEmpty(),
-                    "another player's debug markers must never become our deployment models");
+        var providers = ZombiesDeploymentModule.providers();
+        if (providers.size() != 1) throw new AssertionError("exactly one provider");
+        var provider = providers.get(0);
+        var materials = provider.resources().orElseThrow().blocks();
+        var facilities = Map.of("weaponWalls","weapon_wall_box","ammoBoxes","ammo_box",
+                "armorStations","armor_station_box","powerSwitch","power_switch","sodaMachines","soda_machine_box",
+                "ultimateMachines","ultimate_machine_box","mysteryBoxes","mystery_box");
+        if (materials.size() != 28 || provider.descriptor().layers().size() != 10)
+            throw new AssertionError("seven materials, four variants and ten layers");
+        for (var layer : provider.descriptor().layers()) {
+            if (facilities.containsKey(layer.id())) {
+                String key = facilities.get(layer.id());
+                if (!layer.component().equals("codpattern_zombies:rotate")
+                        || !layer.anchors().keySet().equals(Set.of("pos","interactionPos"))) throw new AssertionError(layer);
+                for (String direction : List.of("north","east","south","west"))
+                    if (!materials.get(key+"_"+direction).toString().equals("codpattern:zombies_"+key))
+                        throw new AssertionError("wrong material " + layer.id());
+            } else if (!layer.component().isEmpty()) throw new AssertionError("non-facility has a model");
         }
-        for (String suffix : new String[]{"map", "map:draft", "nearest:ammo_box", "singleton:power_switch",
-                "object:ammo_box:-1", "object:ammo_box:not_an_index", "object::0", "draft", "draft:"}) {
-            require(ZombiesDeployPreviewKeys.modelObjectType(ZombiesDeployPreviewKeys.prefix(PLAYER) + suffix, PLAYER).isEmpty(),
-                    "non-anchor point must not render a block: " + suffix);
-        }
-        require(ZombiesDeployPreviewKeys.modelObjectType(null, PLAYER).isEmpty(), "null key must be ignored");
-        require(ZombiesDeployPreviewKeys.modelObjectType("anything", null).isEmpty(), "missing player must be ignored");
-        System.out.println("PASS zombies deployment preview identities and cleanup isolation");
-    }
-
-    private static void require(boolean condition, String message) {
-        if (!condition) {
-            throw new AssertionError(message);
-        }
+        System.out.println("PASS seven facility preview bindings and 28 registered variants");
     }
 }

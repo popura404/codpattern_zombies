@@ -1,10 +1,14 @@
 package com.cdp.codpattern.app.zombies.deploy;
 
+import static com.cdp.codpattern.app.zombies.deploy.v2.ZombiesNativeEdits.*;
+import static com.cdp.codpattern.app.match.deployment.api.DeploymentDescriptor.Action.*;
+
 import com.cdp.codpattern.app.zombies.map.ZombiesMapObjects;
 import com.cdp.codpattern.app.zombies.map.object.ZombiesPowerSwitchData;
 import com.cdp.codpattern.app.zombies.model.*;
 import com.cdp.codpattern.app.zombies.service.*;
 import com.google.gson.JsonParser;
+import net.minecraft.core.BlockPos;
 import com.google.gson.JsonPrimitive;
 import com.mojang.serialization.JsonOps;
 import java.nio.file.*;
@@ -83,12 +87,13 @@ public final class ZombiesSourceIntegrationCompatTest {
                 var bad=json.deepCopy();bad.add("facing",invalid);
                 require(ZombiesPowerSwitchData.CODEC.parse(JsonOps.INSTANCE,bad).error().isPresent(),"invalid facing rejected");
             }
-            var objects=ZombiesMapObjects.EMPTY;
+            var document=encode(ZombiesMapObjects.EMPTY);
             for(String d:List.of("north","east","south","west")) {
-                var fields=new HashMap<>(ZombiesDeployFieldSchema.defaultFields("power_switch"));fields.put("facing",d);
-                var edit=ZombiesDeployObjectEditor.edit(objects,objects.powerSwitch().isEmpty()?ZombiesDeployObjectEditor.Operation.ADD:ZombiesDeployObjectEditor.Operation.UPDATE,"power_switch",0,fields);
-                require(edit.success() && facing(edit.objects().powerSwitch().orElseThrow()).equals(d),"editor direction");
-                require(d.equals(edit.fields().get("facing")),"editor export");objects=edit.objects();
+                var item=change(element("powerSwitch","power",BlockPos.ZERO),"facing",d);
+                var action=decode(document).powerSwitch().isEmpty()?ADD:EDIT;
+                document=update(document,edit(action,item));
+                require(facing(decode(document).powerSwitch().orElseThrow()).equals(d),"editor direction");
+                require(get(document,"powerSwitch",0).fields().get("facing").equals(List.of(d)),"editor export");
             }
             // Exercise the actual Minecraft state implementation, not state/world doubles.
             // This disposable JVM has no mod registration phase; reopen only its local block registry.

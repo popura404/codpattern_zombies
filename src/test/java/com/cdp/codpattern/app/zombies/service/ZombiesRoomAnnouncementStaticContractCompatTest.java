@@ -8,9 +8,9 @@ public final class ZombiesRoomAnnouncementStaticContractCompatTest {
     private static final Path BARRIER_DATA =
             Path.of("src/main/java/com/cdp/codpattern/app/zombies/map/object/ZombiesBarrierData.java");
     private static final Path FIELD_SCHEMA =
-            Path.of("src/main/java/com/cdp/codpattern/app/zombies/deploy/ZombiesDeployFieldSchema.java");
+            Path.of("src/main/java/com/cdp/codpattern/app/zombies/deploy/v2/ZombiesDeployment.java");
     private static final Path OBJECT_EDITOR =
-            Path.of("src/main/java/com/cdp/codpattern/app/zombies/deploy/ZombiesDeployObjectEditor.java");
+            Path.of("src/main/java/com/cdp/codpattern/app/zombies/deploy/v2/ZombiesEdit.java");
     private static final Path OBJECT_STATE_STORE =
             Path.of("src/main/java/com/cdp/codpattern/app/zombies/service/ZombiesObjectStateStore.java");
     private static final Path INTERACTION_SERVICE =
@@ -51,18 +51,11 @@ public final class ZombiesRoomAnnouncementStaticContractCompatTest {
                 "return name.isBlank() ? objectId : name;",
                 "blank barrier names must fall back to object id");
 
-        requireContains(fieldSchema,
-                "field(\"name\", FieldType.TEXT, \"\")",
+        requireContains(fieldSchema, "new Field(\"name\", Kind.TEXT, false, \"\", 0, 128",
                 "deploy schema must expose the barrier name field");
-        requireContains(objectEditor,
-                "source.name(),",
-                "duplicating a barrier must preserve its name");
-        requireContains(objectEditor,
-                "text(fields, \"name\"),",
-                "barrier parsing must read the name field");
-        requireContains(objectEditor,
-                "fields.put(\"name\", data.name());",
-                "barrier editing must round-trip the name field");
+        requireContains(objectEditor, "original.raw().deepCopy()", "editing must retain opaque properties");
+        requireContains(objectEditor, "for (var field : layer.fields())", "writer must visit declared fields");
+        requireContains(objectEditor, "row.addProperty(key, value)", "edit must round-trip text fields");
         requireContains(objectStateStore,
                 "payload.putString(PAYLOAD_NAME, barrier.displayName());",
                 "client object state must publish the display name");
@@ -105,7 +98,7 @@ public final class ZombiesRoomAnnouncementStaticContractCompatTest {
                 "\"message.codpattern.zombies.interaction.announcement.power\"",
                 "Chinese lang must include power announcement key");
         requireContains(zhCnLang,
-                "\"gui.codpattern.zombies.deploy.field.name\"",
+                "\"deployment.codpattern_zombies.zombies.name\"",
                 "Chinese lang must include deploy name field label");
 
         System.out.println("PASS zombies room announcement static contract compat");

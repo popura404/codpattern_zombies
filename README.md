@@ -9,12 +9,12 @@ COD Pattern 的僵尸模式附属模组，独立维护、构建和发布。主�
 | Minecraft | 1.20.1 |
 | Forge | 构建使用 47.4.0 |
 | Java | JDK 17 |
-| 附属模组 | 0.3.0b，模组 ID 为 `codpattern_zombies` |
-| COD Pattern | 构建使用 0.11.0b |
+| 附属模组 | 0.4.0b，模组 ID 为 `codpattern_zombies` |
+| COD Pattern | 1.0.1，主协议 26，部署 V2，握手 2 |
 | TaCZ | 1.1.6 或以上；构建使用已固定的 Curse Maven 文件 |
 | LR Tactical | 可选；编译兼容依赖为 0.3.0 |
 
-构建使用包含部署 API 的 CodPattern 完整分发包，默认读取 `../outputs/CDP-deployment-4437a57/candidate/codpattern-0.11.0b.jar`，也可通过 `-PcodpatternJar=/path/to/codpattern-0.11.0b.jar` 指定同一文件。所有 Gradle 命令都支持这个参数。`gradle.properties` 记录主仓提交与 SHA-256、SHA-512。ForgeGradle 先核对 Manifest、API 类、JarJar 元数据和两份摘要，再按含摘要的本地 Ivy 坐标重映射。切换候选时同时更新摘要和提交记录。运行范围为 `[0.11.0b,)`，原始版同版本主包不包含新 API。
+所有 Gradle 命令都要用 `-PcodpatternJar` 指定配套的 COD Pattern 1.0.1 完整分发包。也可将 `codpatternJar=/absolute/path/to/codpattern-1.0.1.jar` 写入本机用户级 Gradle 属性，方便直接使用下文列出的任务。构建脚本检查 Manifest、公开部署类型、JarJar 元数据及 [gradle.properties](gradle.properties) 固定的 SHA-256 和 SHA-512，再按含摘要的本地 Ivy 坐标重映射。运行时最低版本为 1.0.1。更换主包时需重新核验接口、协议和摘要。
 
 ## 独立构建
 
@@ -23,16 +23,16 @@ COD Pattern 的僵尸模式附属模组，独立维护、构建和发布。主�
 Linux / macOS / WSL：
 
 ```sh
-./gradlew clean build
+./gradlew -PcodpatternJar=/absolute/path/to/codpattern-1.0.1.jar clean build
 ```
 
 Windows PowerShell：
 
 ```powershell
-.\gradlew.bat clean build
+.\gradlew.bat "-PcodpatternJar=C:/mods/codpattern-1.0.1.jar" clean build
 ```
 
-正式构建产物位于 `build/libs/codpattern-zombies-0.3.0b.jar`。运行 `./gradlew buildSnapshot`（Windows 使用 `.\gradlew.bat buildSnapshot`）会额外生成带本地日期的 `-SNAPSHOT-yyyyMMdd.jar`。快照文件名不会改变模组内部版本。
+正式构建产物位于 `build/libs/codpattern-zombies-0.4.0b.jar`。同一构建参数加上 `buildSnapshot` 可额外生成带本地日期的 `-SNAPSHOT-yyyyMMdd.jar`，快照文件名不会改变模组内部版本。
 
 附属模组 JAR 只包含本仓库的代码和资源，不会内嵌 COD Pattern、TaCZ 或其他前置模组。发布附属模组时需另外声明运行依赖。
 
@@ -40,36 +40,70 @@ Windows PowerShell：
 
 在 Minecraft 1.20.1 的 Forge 实例中，将以下文件分别放入 `mods` 目录：
 
-1. COD Pattern 0.11.0b 或更高版本。
+1. 配套的 COD Pattern 1.0.1。
 2. TaCZ 1.1.6 或以上的兼容版本。
-3. 本仓库构建的 `codpattern-zombies-0.3.0b.jar`。
+3. 本仓库构建的 `codpattern-zombies-0.4.0b.jar`。
 
 客户端与服务器都必须安装附属模组，且附属模组版本必须完全一致。LR Tactical 属于可选扩展，使用对应内容时需另行安装。不要同时放入正式版和快照版附属模组，否则会出现重复模组 ID。
 
-开发客户端可执行 `./gradlew runClient`，开发专用服务器可执行 `./gradlew runServer`。Gradle 会自动提供主模组和 TaCZ 依赖；使用 `-PwithClientExtras` 可给开发客户端额外加载 Physics Mod 和 TaCZ addon。各运行任务默认使用 `build/isolated` 下的独立目录，可用 `-PzombiesRunDirectory` 指定。GameTest 使用单独的 `-PgameTestRunDirectory`，每轮换新目录。首次启动专用服务器需要阅读并接受 Minecraft EULA。
+开发客户端可执行 `./gradlew -PcodpatternJar=/absolute/path/to/codpattern-1.0.1.jar runClient`，开发专用服务器可执行 `./gradlew -PcodpatternJar=/absolute/path/to/codpattern-1.0.1.jar runServer`。Gradle 会自动提供主模组和 TaCZ 依赖；使用 `-PwithClientExtras` 可给开发客户端额外加载 Physics Mod 和 TaCZ addon。各运行任务默认使用 `build/isolated` 下的独立目录，可用 `-PzombiesRunDirectory` 指定。GameTest 使用单独的 `-PgameTestRunDirectory`，每轮换新目录。首次启动专用服务器需要阅读并接受 Minecraft EULA。
 
 仅构建通过不代表所有游戏行为均已验证。修改主模组版本时，至少验证客户端启动、专用服务器启动、客户端连接以及僵尸房间创建和开局流程。
 
 ## 地图管理和部署
 
-管理入口负责地图详情、结束传送与默认值、改名、强制结束和删除。使用扩展主包时，管理员可从统一部署入口切换至僵尸模式，也可主手持专用部署仪按 Alt + R 进入三维部署。Ctrl + 右键仍打开原生编辑器，R 和 Shift + R 在世界中撤销与重做。原始 0.11.0b 使用旧部署仪，不加载扩展提供程序。旧主仓建图工具的模式范围保持原样。
+管理员需要服务器 2 级权限。按“打开地图部署”键，或主手、副手使用 `codpattern:map_deployment_tool`，在统一三维工作台选择“僵尸”。地图管理键和 `codpattern:map_management_tool` 负责详情、结束传送与默认值、改名、强制结束和删除。两个入口的授权独立。
+
+### 0.4.0b 升级须知
+
+移除专用物品 `codpattern:zombies_deploy_tool`、旧绑定、面板、快捷键、消息及旧主包兼容入口。背包、箱子和掉落物中的旧物品可能在读取时丢失，保留的 NBT 不会迁移成管理员部署仪。升级前请先停服保存原始现场，在旧配套版本处理未决事务并重启确认。同步备份旧模组、完整世界、地图目录、附属文件、日志与配置后，先在隔离副本中验证。客户端和服务器同步升级。僵尸主线与 67 分支使用相同模组 ID，每套实例只能选择其中一份。详见[部署手册](doc/zombies-map-deployment.md#123-旧数据迁移)。
 
 - 幸存者和僵尸的生成点分别保留分组、朝向和权重。幸存者以原生对象为准，队伍出生点只是投影。没有持久 ID 的幸存者点以当前地图修订和原始索引关联扩展信息。
 - 屏障依次选取两角和交互位置，分组与规则条目绑定到独立的 `barrier_groups.json`。规则、波次和武器配置仍留在服务端。隐藏窗口参与范围检查，不进入客户端编辑列表。
 - 七类设施先选择设施位置，再选择交互位置。可以选同一位置。方向可在属性中设置，也可用专用旋转控件顺时针切换。设备的方块归属由主模组登记，禁止接管别处已有方块或带方块实体的位置。缺失的设施可显式修复，原有实体方块没有归属证明时请先备份并人工核实。
-- 专用工具等待服务端回执后才清除已提交草稿。若建图角点来自旧 NBT，需在世界里重新点击两角。提交时须仍持有原物品并处于同一维度。地图修订冲突时保留当前草稿，核对变更后再放弃草稿并刷新。退出或跨维度会清除服务器临时会话，工具 NBT 保留。
-- 支持设施管理的主包允许直接改名和删除已登记设施的空闲地图。改名保留设施 ID、位置、朝向和未知字段，在新目录更新地图归属，世界中的方块不变。删除先核对磁盘、运行态、归属清单和实际方块，归档提交后才清除相符的设施，区块写回成功后才完成。旧图没有归属清单时不会自动清除世界方块。
-- 删除前请确保设施和相邻区块已加载，设施没有通电、被替换或与其他设施相邻，单次最多清除 256 个设施。超限时可先在三维部署中分批移除并保存。发现未知归属或缺失方块时先核实备份，按需使用显式修复。提交后遇到未加载区块时主包保留保护锁，区块加载后自动重试。请勿手改清单或在恢复期间切换主包。没有设施管理扩展的旧部署包仍需先移除全部受管设施。
+- 草稿按账号、服务器、世界、维度及目标隔离。换栈、换手、权限失效、离线或跨维度会使对应物品授权失效。等待成功回执后再视为保存完成。遇到旧基线或外部文件变化时重新读取并人工核对，不会自动套用旧工具 NBT。
+- 空闲地图改名保留设施 ID、位置、朝向和未知字段，在新目录更新地图归属，世界中的方块保持原状。删除先核对磁盘、运行态、归属清单和实际方块，归档提交后才清除相符设施，区块写回成功后才完成。旧图没有归属清单时不会自动清除世界方块。
+- 设施目标格应为空气。放置、移动和删除前请加载设施及相邻区块，排除容器、红石、流体和会掉落的邻块。每次提交最多变更 256 格和 16 个文件。归档恢复等待区块时请保留保护锁，勿手改清单或切换主包。
+- 在工作台之外拆换设施或改变朝向会撤销原方块归属。放回同材质、同朝向的开关也不会恢复供电同步。请先由物主清空现场，再在工作台显式修复并保存。
+- 批量保存会核对外部修改，未变化的定义保留磁盘原文。发现冲突时先备份、核实修改并重新加载。
 
-正常退出或批量存盘不会把内存中的旧结束点写回外部已改动的地图。批量核对发现差异时，日志会标出冲突地图；请备份当前文件，核对修改并重新加载。候选主包在内容一致时保留原文件字节，原始 0.11.0b 由附属在批量写入回调中核对。编辑器的显式单图保存仍按原授权和修订流程执行。
+### 离线验证
 
-候选包运行 `./gradlew runGameTestServer -PforceEndGameTests -PgameTestRunDirectory=<新的测试目录>` 检查原生对象、七类设施布局、设施改名与归档、事务日志重放、重复与过期编辑、专用工具、默认值、强制结束及删除。原始版可用 `./gradlew compileZombiesBaseline` 编译旧实现，用 `./gradlew runGameTestServer -PbaselineGameTests -PgameTestRunDirectory=<另一个新的测试目录>` 单独运行旧工具场景。使用 `-PbaselineJar=<路径>` 提供原始 0.11.0b，双摘要检查见构建脚本。旧包测试输入仅用于 GameTest，发布构建始终使用候选包。
+先准备完整主包和 Gradle 缓存。在仓库根目录执行以下 PowerShell 命令。每轮 GameTest 使用独立的空目录。联合验收时保留同目录的主包、`codpattern.json` 与 `codpattern.properties`，并使用主仓 `tools/addon-host.gradle` 核验协议、扩展能力与接口签名。
+
+```powershell
+$bundle = 'C:/mods'
+$hostArgs = @('--offline', '--console=plain', '--max-workers=2', "-PcodpatternJar=$bundle/codpattern-1.0.1.jar")
+# 联合验收时启用下一行，独立构建无需主仓源码
+# $hostArgs += @('-I', '../codPattern/tools/addon-host.gradle', "-PcdpBundle=$bundle")
+.\gradlew.bat @hostArgs runZombiesDeployCompatSuite runZombiesAddonPublicApiBoundaryCompat runModeSplitPhase7BoundaryCompat runZombiesStorageMigrationCompat build
+if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+foreach ($group in @('default','forceEndGameTests','barrierGroupRulesGameTests','backpackGameTests')) {
+    $dir = 'build/deployment-qa/' + [guid]::NewGuid().ToString('N')
+    $options = @("-PgameTestRunDirectory=$dir")
+    if ($group -ne 'default') { $options += "-P$group" }
+    .\gradlew.bat @hostArgs runGameTestServer @options
+    if ($LASTEXITCODE -ne 0) { throw "GameTest failed for $group" }
+}
+```
+
+默认组验证统一工作台请求与存档，强退组验证并发、设施改名与归档、事务恢复、结束点及强制结束。屏障组和背包组分别覆盖原玩法。强退组还检查原点角省略的旧图、无主屏障保护及区块写入延迟时的编辑、改名和删除拦截。
+
+设施删除的重启检查单独运行。此组先在空目录中建立远程地图和一张含外部替换设施的地图，再准备两条已经提交的删除记录。未决恢复可能临时阻止同一模式建图。一条保留原设施，另一条在提交后遭到外部拆换，确认石头和原样放回都被拒绝，再由物主清空现场。复用该目录独立启动两次。两次日志都应包含两条原始操作号的 `ZOMBIES_ARCHIVE_RESUMED`，并核对归档、世界方块和管理保护锁。另检查未删除地图的同材质重放在两次重启后仍返回 `unowned`。远程地图在两次重启都应记录 `ZOMBIES_REMOTE_START`，确认详情、打开工作台和入房均不加载远端区块，开局时才读取并核对已有的出生点与设施。
+
+```powershell
+$archive = 'build/deployment-qa/' + [guid]::NewGuid().ToString('N')
+foreach ($stage in @('stage', 'resume', 'resume')) {
+    .\gradlew.bat @hostArgs runGameTestServer "-ParchiveGameTestStage=$stage" "-PgameTestRunDirectory=$archive"
+    if ($LASTEXITCODE -ne 0) { throw "Archive test failed in $stage" }
+}
+```
 
 ## 房间界面
 
-HUD 只使用当前已加入的僵尸房间快照。服务端在开局倒计时、波次进行和间歇期间，通过已有码流向同维度的本房幸存者附加地图范围。小地图复用主模组的会话与地形缓存，退出、跨维度、结算和离线时撤销本附属的显示请求，不添加实体标记。排行榜为地图与队友栏留出空间。投掷物栏优先使用扩展主包的共享绘制接口，原始主包沿用其内置槽位绘制方法。
+HUD 只使用当前已加入的僵尸房间快照。服务端在开局倒计时、波次进行和间歇期间，通过已有码流向同维度的本房幸存者附加地图范围。小地图复用主模组的会话与地形缓存，退出、跨维度、结算和离线时撤销本附属的显示请求，不添加实体标记。排行榜为地图与队友栏留出空间。投掷物栏和战斗标记使用主模组公开绘制接口。
 
-静态布局与房间切换检查可执行 `./gradlew runZombiesMvp123CompatSuite runZombiesWeaponHudCompat runZombiesSodaHudCompat`。另需在 1920×1080、GUI 缩放 2 和 3 的联机环境检查切换房间、旁观、重连、结算与退出，分别携带空手、枪械及投掷物确认布局。
+静态布局与房间切换检查可执行 `./gradlew -PcodpatternJar=/absolute/path/to/codpattern-1.0.1.jar runZombiesMvp123CompatSuite runZombiesWeaponHudCompat runZombiesSodaHudCompat`。另需在 1920×1080、GUI 缩放 2 和 3 的联机环境检查切换房间、旁观、重连、结算与退出，分别携带空手、枪械及投掷物确认布局。
 
 ## 地面寻路
 
@@ -77,9 +111,9 @@ HUD 只使用当前已加入的僵尸房间快照。服务端在开局倒计时�
 
 ## 依赖边界验证
 
-`./gradlew runZombiesAddonPublicApiBoundaryCompat runModeSplitPhase7BoundaryCompat` 会检查附属只引用主模组公开类型、两个产物没有重复生产类，并验证三个游戏模式组合注册。常规兼容测试和 GameTest 使用本仓库的测试输入，不需要主仓库。
+`./gradlew -PcodpatternJar=/absolute/path/to/codpattern-1.0.1.jar runZombiesAddonPublicApiBoundaryCompat runModeSplitPhase7BoundaryCompat` 会检查附属只引用主模组公开类型、两个产物没有重复生产类，并验证三个游戏模式组合注册。常规兼容测试和 GameTest 使用本仓库的测试输入，不需要主仓库。
 
-少量检查上游实现细节的历史源码断言单独保留在 `runMainSourceIntegrationCompat`。仅在联合维护主模组时显式运行 `./gradlew runMainSourceIntegrationCompat -PmainSourceRoot=/path/to/codPattern`；没有指定路径时该任务会报错。它不属于独立构建要求，也不会将主模组源码加入编译。
+少量检查上游实现细节的历史源码断言单独保留在 `runMainSourceIntegrationCompat`。仅在联合维护主模组时显式运行 `./gradlew -PcodpatternJar=/absolute/path/to/codpattern-1.0.1.jar runMainSourceIntegrationCompat -PmainSourceRoot=/path/to/codPattern`；没有指定路径时该任务会报错。它不属于独立构建要求，也不会将主模组源码加入编译。
 
 ## 0.2.6b / 0.2.7b 本体备弹更新
 
@@ -96,13 +130,13 @@ HUD 只使用当前已加入的僵尸房间快照。服务端在开局倒计时�
 纯逻辑和 HUD 检查：
 
 ```sh
-./gradlew runZombiesBaseAmmoTransactionCompat runZombiesBackpackCompatSuite runZombiesUltimateMachineHeldWeaponCompatTest runZombiesWeaponHudCompat check
+./gradlew -PcodpatternJar=/absolute/path/to/codpattern-1.0.1.jar runZombiesBaseAmmoTransactionCompat runZombiesBackpackCompatSuite runZombiesUltimateMachineHeldWeaponCompatTest runZombiesWeaponHudCompat check
 ```
 
 带真实 TaCZ 资源的开发服务器检查：
 
 ```sh
-./gradlew runGameTestServer -PbackpackGameTests -PgameTestRunDirectory=build/gametest/base-ammo
+./gradlew -PcodpatternJar=/absolute/path/to/codpattern-1.0.1.jar runGameTestServer -PbackpackGameTests "-PgameTestRunDirectory=build/deployment-qa/base-ammo-$(date +%s)"
 ```
 
 测试覆盖三个发枪入口、三个装备槽、扩容、非法数据的只读处理、物品替换、精确扣费、提交回滚及快照恢复。Arcana 回归另设显式开关 `-PbaseAmmoArcanaGameTests`，需要先在隔离测试环境提供实际 Arcana 1.1.4 loader-hybrid 及官方 Vanguard Armament v1.0.1 hotfix4 枪包（`tacz:ak47` + `ts:weapon_gp25`）。该测试调用原生安装和模式切换入口；没有对应运行依赖时应失败，不会跳过后声称兼容。测试使用的 Arcana 反射仅存在于 `src/test`，不会进入发布 JAR。

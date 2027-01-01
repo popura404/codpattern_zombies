@@ -108,14 +108,15 @@
 
 ## 验证
 
-在仓库根目录使用 JDK 17。每轮 GameTest 都要使用新世界目录，避免读取上次的实体和方块。下面的 PowerShell 示例会生成独立目录。
+在仓库根目录使用 JDK 17 和[配套主包](../README.md)。每轮 GameTest 都要使用新世界目录，避免读取上次的实体和方块。下面的 PowerShell 示例会生成独立目录。
 
 ```powershell
-.\gradlew.bat runZombiesNavigationCompatSuite runZombiesNavigationMutationCompatSuite
+$hostArgs = @('-PcodpatternJar=C:/mods/codpattern-1.0.1.jar')
+.\gradlew.bat @hostArgs runZombiesNavigationCompatSuite runZombiesNavigationMutationCompatSuite
 
 function Invoke-NavigationTest([string]$Scenario, [int]$Seed = 1701, [string[]]$Options = @()) {
     $id = [guid]::NewGuid().ToString('N')
-    .\gradlew.bat runGameTestServer "-P$Scenario" "-PnavigationSeed=$Seed" @Options `
+    .\gradlew.bat @hostArgs runGameTestServer "-P$Scenario" "-PnavigationSeed=$Seed" @Options `
         "-PgameTestRunDirectory=build/navigation/$id/world" `
         "-PnavigationResultsDirectory=build/navigation/$id/reports"
 }

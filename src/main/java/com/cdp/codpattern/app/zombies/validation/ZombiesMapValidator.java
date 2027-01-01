@@ -225,6 +225,17 @@ public final class ZombiesMapValidator {
         }
     }
 
+    /** Ammo lookup uses Integer.toString, so padded, signed or out-of-range keys are unreachable. */
+    public static boolean validWeaponLevel(String value) {
+        if (value == null || value.isEmpty() || value.length() > 10) return false;
+        try {
+            int level = Integer.parseInt(value);
+            return level > 0 && Integer.toString(level).equals(value);
+        } catch (NumberFormatException invalid) {
+            return false;
+        }
+    }
+
     private static void addPurchaseIssues(
             ZombiesMapSnapshot snapshot,
             List<ZombiesValidationIssue> issues
@@ -235,11 +246,11 @@ public final class ZombiesMapValidator {
         for (ZombiesMapSnapshot.AmmoBoxSnapshot ammoBox : snapshot.ammoBoxes()) {
             String subject = subject("ammo_box", ammoBox.objectId(), ammoBox.featureKey());
             for (Map.Entry<String, Integer> entry : ammoBox.pricesByWeaponLevel().entrySet()) {
-                if (Objects.requireNonNullElse(entry.getKey(), "").trim().isEmpty()) {
+                if (!validWeaponLevel(entry.getKey())) {
                     issues.add(ZombiesValidationIssue.error(
                             MAP_INVALID_AMMO_BOX,
                             subject,
-                            "Ammo box price table contains an empty weapon level key."));
+                            "Ammo box prices require a positive integer weapon level."));
                 }
                 if (entry.getValue() == null || entry.getValue() < 0) {
                     issues.add(ZombiesValidationIssue.error(
@@ -347,7 +358,8 @@ public final class ZombiesMapValidator {
             var changes = barrier.spawnGroupChanges();
             var previous = changesByBarrierGroup.putIfAbsent(barrier.group(), changes);
             if (barrier.group() < 1) {
-                issues.add(ZombiesValidationIssue.error(MAP_INVALID_BARRIER, target,
+                issues.add(ZombiesValidationIssue.error(MAP_INVALID_BARRIER,
+                        subject("barrier_group", barrier.objectId(), barrier.featureKey()),
                         "Barrier link group must be positive: " + barrier.group()));
             }
             if (barrier.entryId() < 1) {
@@ -418,14 +430,7 @@ public final class ZombiesMapValidator {
         }
 
         for (ZombiesMapSnapshot.BarrierSnapshot barrier : snapshot.barriers()) {
-            String subject = subject("barrier", barrier.objectId(), barrier.featureKey());
-            addBarrierRulesIssues(barrier, subject, issues);
-            if (barrier.group() >= 2 && barrier.cost() < 0) {
-                issues.add(ZombiesValidationIssue.error(
-                        MAP_INVALID_BARRIER,
-                        subject,
-                        "Barrier groups unlocked by purchases require non-negative cost."));
-            }
+            addBarrierRulesIssues(barrier, issues);
         }
         // Prices are entry-scoped; different entries in one linked group may have different costs.
         addBarrierOverlapIssues(snapshot, issues);
@@ -609,7 +614,6 @@ public final class ZombiesMapValidator {
 
     private static void addBarrierRulesIssues(
             ZombiesMapSnapshot.BarrierSnapshot barrier,
-            String subject,
             List<ZombiesValidationIssue> issues
     ) {
         if (barrier == null) {
@@ -618,19 +622,20 @@ public final class ZombiesMapValidator {
         if (barrier.group() < 1) {
             issues.add(ZombiesValidationIssue.error(
                     MAP_INVALID_BARRIER,
-                    subject,
+                    subject("barrier_group", barrier.objectId(), barrier.featureKey()),
                     "Barrier group must be >= 1."));
         }
         if (barrier.cost() < 0) {
             issues.add(ZombiesValidationIssue.error(
                     MAP_INVALID_BARRIER,
-                    subject,
-                    "Barrier cost must be non-negative."));
+                    subject("barrier_cost", barrier.objectId(), barrier.featureKey()),
+                    barrier.group() >= 2 ? "Barrier groups unlocked by purchases require non-negative cost."
+                            : "Barrier cost must be non-negative."));
         }
         if (!barrier.blocksPlayersOnly()) {
             issues.add(ZombiesValidationIssue.error(
                     MAP_INVALID_BARRIER,
-                    subject,
+                    subject("barrier_players", barrier.objectId(), barrier.featureKey()),
                     "Barrier blocksPlayersOnly must stay true for player-only barrier blocks."));
         }
         if (barrier.areaFrom() == null || barrier.areaTo() == null) {
@@ -640,34 +645,34 @@ public final class ZombiesMapValidator {
         if (!geometry.straightWall()) {
             issues.add(ZombiesValidationIssue.error(
                     MAP_INVALID_BARRIER,
-                    subject,
+                    subject("barrier_plane", barrier.objectId(), barrier.featureKey()),
                     "Barrier area endpoints must share X or Z coordinates."));
         }
         if (geometry.horizontalLength() > ZombiesBarrierBlockRuntimeService.MAX_HORIZONTAL_LENGTH) {
             issues.add(ZombiesValidationIssue.error(
                     MAP_INVALID_BARRIER,
-                    subject,
+                    subject("barrier_length", barrier.objectId(), barrier.featureKey()),
                     "Barrier horizontal length " + geometry.horizontalLength()
                             + " exceeds max " + ZombiesBarrierBlockRuntimeService.MAX_HORIZONTAL_LENGTH + "."));
         }
         if (geometry.height() > ZombiesBarrierBlockRuntimeService.MAX_HEIGHT) {
             issues.add(ZombiesValidationIssue.error(
                     MAP_INVALID_BARRIER,
-                    subject,
+                    subject("barrier_height", barrier.objectId(), barrier.featureKey()),
                     "Barrier height " + geometry.height()
                             + " exceeds max " + ZombiesBarrierBlockRuntimeService.MAX_HEIGHT + "."));
         }
         if (geometry.height() < ZombiesBarrierBlockRuntimeService.MIN_HEIGHT) {
             issues.add(ZombiesValidationIssue.error(
                     MAP_INVALID_BARRIER,
-                    subject,
+                    subject("barrier_height", barrier.objectId(), barrier.featureKey()),
                     "Barrier height " + geometry.height()
                             + " is below min " + ZombiesBarrierBlockRuntimeService.MIN_HEIGHT + "."));
         }
         if (geometry.cellCount() > ZombiesBarrierBlockRuntimeService.MAX_CELLS_PER_BARRIER) {
             issues.add(ZombiesValidationIssue.error(
                     MAP_INVALID_BARRIER,
-                    subject,
+                    subject("barrier_cells", barrier.objectId(), barrier.featureKey()),
                     "Barrier cell count " + geometry.cellCount()
                             + " exceeds max " + ZombiesBarrierBlockRuntimeService.MAX_CELLS_PER_BARRIER + "."));
         }
@@ -678,11 +683,13 @@ public final class ZombiesMapValidator {
             List<ZombiesValidationIssue> issues
     ) {
         Map<BarrierCellRef, String> subjectByCell = new LinkedHashMap<>();
+        // The separate budget check rejects oversized rooms. Bound duplicate tracking as well.
         for (ZombiesMapSnapshot.BarrierSnapshot barrier : snapshot.barriers()) {
             if (barrier == null || barrier.dimensionId() == null || barrier.areaFrom() == null || barrier.areaTo() == null) {
                 continue;
             }
             String subject = subject("barrier", barrier.objectId(), barrier.featureKey());
+            if (subjectByCell.size() > ZombiesBarrierBlockRuntimeService.MAX_CELLS_PER_ROOM) return;
             for (BlockPos pos : barrierCells(barrier)) {
                 BarrierCellRef cell = new BarrierCellRef(barrier.dimensionId(), pos);
                 String previousSubject = subjectByCell.putIfAbsent(cell, subject);
@@ -702,7 +709,7 @@ public final class ZombiesMapValidator {
             ZombiesMapSnapshot snapshot,
             List<ZombiesValidationIssue> issues
     ) {
-        int totalCells = 0;
+        long totalCells = 0;
         for (ZombiesMapSnapshot.BarrierSnapshot barrier : snapshot.barriers()) {
             if (barrier == null || barrier.areaFrom() == null || barrier.areaTo() == null) {
                 continue;
@@ -721,41 +728,11 @@ public final class ZombiesMapValidator {
     private static ZombiesBarrierBlockRuntimeService.BarrierGeometry barrierGeometry(
             ZombiesMapSnapshot.BarrierSnapshot barrier
     ) {
-        BlockPos from = barrier.areaFrom();
-        BlockPos to = barrier.areaTo();
-        int horizontalLength = Math.max(Math.abs(from.getX() - to.getX()), Math.abs(from.getZ() - to.getZ())) + 1;
-        int height = Math.abs(from.getY() - to.getY()) + 1;
-        return new ZombiesBarrierBlockRuntimeService.BarrierGeometry(
-                from.getX() == to.getX() || from.getZ() == to.getZ(),
-                horizontalLength,
-                height,
-                horizontalLength * height);
+        return ZombiesBarrierBlockRuntimeService.geometry(barrier.areaFrom(), barrier.areaTo());
     }
 
     private static List<BlockPos> barrierCells(ZombiesMapSnapshot.BarrierSnapshot barrier) {
-        BlockPos from = barrier.areaFrom();
-        BlockPos to = barrier.areaTo();
-        int minX = Math.min(from.getX(), to.getX());
-        int maxX = Math.max(from.getX(), to.getX());
-        int minY = Math.min(from.getY(), to.getY());
-        int maxY = Math.max(from.getY(), to.getY());
-        int minZ = Math.min(from.getZ(), to.getZ());
-        int maxZ = Math.max(from.getZ(), to.getZ());
-        // Never enumerate a malformed cuboid or wrap Integer.MAX_VALUE in the inclusive loops.
-        if (minX != maxX && minZ != maxZ
-                || (long) maxX - minX >= ZombiesBarrierBlockRuntimeService.MAX_HORIZONTAL_LENGTH
-                || (long) maxZ - minZ >= ZombiesBarrierBlockRuntimeService.MAX_HORIZONTAL_LENGTH
-                || (long) maxY - minY >= ZombiesBarrierBlockRuntimeService.MAX_HEIGHT
-                || maxX == Integer.MAX_VALUE || maxY == Integer.MAX_VALUE || maxZ == Integer.MAX_VALUE) return List.of();
-        List<BlockPos> positions = new ArrayList<>();
-        for (int x = minX; x <= maxX; x++) {
-            for (int y = minY; y <= maxY; y++) {
-                for (int z = minZ; z <= maxZ; z++) {
-                    positions.add(new BlockPos(x, y, z));
-                }
-            }
-        }
-        return positions;
+        return ZombiesBarrierBlockRuntimeService.wallCells(barrier.areaFrom(), barrier.areaTo());
     }
 
     private static String formatPos(BlockPos pos) {

@@ -1,43 +1,29 @@
 package com.cdp.codpattern.app.zombies.deploy;
 
+import com.cdp.codpattern.app.zombies.deploy.v2.ZombiesDeploymentModule;
 import net.minecraft.core.Direction;
 
+import java.util.List;
 import java.util.Map;
 
 public final class ZombiesDeployPreviewFacingCompatTest {
-    private ZombiesDeployPreviewFacingCompatTest() {
-    }
+    private ZombiesDeployPreviewFacingCompatTest() {}
 
     public static void main(String[] args) {
-        verify("north", Direction.NORTH, 180.0F);
-        verify("east", Direction.EAST, 270.0F);
-        verify("south", Direction.SOUTH, 0.0F);
-        verify("west", Direction.WEST, 90.0F);
-        verify(" EAST ", Direction.EAST, 270.0F);
-        require(Direction.fromYRot(ZombiesDeployPreviewService.boxFacingYaw(Map.of())) == Direction.NORTH,
-                "legacy drafts without facing must retain the model's north orientation");
-        for (String invalid : new String[]{"up", "down", "", "diagonal", "90"}) {
-            boolean rejected = false;
-            try {
-                ZombiesDeployPreviewService.boxFacingYaw(Map.of("facing", invalid));
-            } catch (RuntimeException expected) {
-                rejected = expected.getMessage().contains("field facing must be");
-            }
-            require(rejected, "invalid facing must not silently produce a misleading model: " + invalid);
+        var provider = ZombiesDeploymentModule.providers().get(0);
+        var facings = provider.resources().orElseThrow().horizontalFacings();
+        var expected = Map.of("north",180f,"east",270f,"south",0f,"west",90f);
+        var directions = List.of("north","east","south","west");
+        if (facings.size() != 28) throw new AssertionError("missing state variants");
+        facings.forEach((key,value) -> {
+            if (!key.endsWith("_"+value) || Direction.fromYRot(expected.get(value)) != Direction.byName(value))
+                throw new AssertionError("resource direction " + key);
+        });
+        for (var layer : provider.descriptor().layers()) if (!layer.component().isEmpty()) {
+            var field = layer.fields().stream().filter(f -> f.id().equals("facing")).findFirst().orElseThrow();
+            if (!field.options().equals(directions) || !field.initial().equals("north"))
+                throw new AssertionError("expected clockwise horizontal rotations and a legacy north default");
         }
-        System.out.println("PASS zombies deployment facing to preview yaw round trips");
-    }
-
-    private static void verify(String field, Direction expectedDirection, float expectedYaw) {
-        float yaw = ZombiesDeployPreviewService.boxFacingYaw(Map.of("facing", field));
-        require(yaw == expectedYaw, "preview must use Minecraft's horizontal yaw convention for " + field);
-        require(Direction.fromYRot(yaw) == expectedDirection,
-                "client model must face the same direction as the server draft for " + field);
-    }
-
-    private static void require(boolean condition, String message) {
-        if (!condition) {
-            throw new AssertionError(message);
-        }
+        System.out.println("PASS facility preview facing, yaw, native state mappings and rotation order");
     }
 }

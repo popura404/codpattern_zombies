@@ -1,143 +1,151 @@
 package com.cdp.codpattern.app.zombies.deploy;
 
 import com.cdp.codpattern.CodPatternConstants;
-import com.cdp.codpattern.app.match.BuiltInGameModes;
-import com.cdp.codpattern.app.zombies.bootstrap.ZombiesItemRegister;
-import com.cdp.codpattern.compat.fpsmatch.map.zombies.ZombiesMap;
-import com.phasetranscrystal.fpsmatch.common.item.zombies.ZombiesDeployTool;
-import com.phasetranscrystal.fpsmatch.core.FPSMCore;
+import com.cdp.codpattern.app.match.deployment.ToolSource;
+import com.cdp.codpattern.app.match.deployment.api.*;
+import com.cdp.codpattern.app.match.deployment.api.DeploymentData.Element;
+import com.cdp.codpattern.app.match.deployment.api.DeploymentDelta.Edit;
+import com.cdp.codpattern.compat.fpsmatch.map.zombies.ZombiesWorkbench;
+import com.cdp.codpattern.config.zombies.ZombiesConfigPaths;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraft.world.item.ItemStack;
-import net.minecraftforge.common.util.FakePlayerFactory;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
-import java.util.HashMap;
-import java.util.Map;
-import java.util.UUID;
+import java.nio.file.Files;
+import java.util.*;
 
-/** Actual save/undo/discard behavior against an isolated GameTest map. */
+import static com.cdp.codpattern.app.match.deployment.api.DeploymentDescriptor.Action.*;
+import static com.cdp.codpattern.compat.fpsmatch.map.zombies.ZombiesWorkbench.*;
+
 @GameTestHolder(CodPatternConstants.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class ZombiesDeployPersistenceGameTests {
-    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 100, required = true)
-    public static void invalidMapsSaveAndHistorySurvivesSave(GameTestHelper helper) {
-        var service = ZombiesDeployToolService.instance();
-        var player = FakePlayerFactory.getMinecraft(helper.getLevel());
-        var stack = new ItemStack(ZombiesItemRegister.ZOMBIES_DEPLOY_TOOL.get());
-        String name = "deploy-regression-" + UUID.randomUUID().toString().substring(0, 8);
-        ZombiesMap map = null;
-        try {
-            var registration = ZombiesDeployDraft.empty().withMapDraft(name, new BlockPos(-16, 0, -16), new BlockPos(16, 256, 16));
-            var created = service.createMap(player, stack, registration);
-            check(created.success(), "registration must succeed: " + created.code());
-            map = (ZombiesMap) FPSMCore.getInstance().getMapByTypeWithName(BuiltInGameModes.ZOMBIES, name).orElseThrow();
-            var draft = new ZombiesDeployDraft(name, ZombiesDeployFieldSchema.INITIAL, -1, ZombiesDeployFieldSchema.PROFILE_MVP3,
-                    Map.of("dimension", helper.getLevel().dimension().location().toString(), "posX", "0", "posY", "64", "posZ", "0"));
-            var added = service.addObject(player, stack, draft);
-            check(added.success(), "add must succeed: " + added.code());
-            check(added.value().orElseThrow().selectedObjectType().equals(ZombiesDeployFieldSchema.INITIAL), "adding must not advance the type");
-            var saved = service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack));
-            var savedSnapshot = saved.value().orElseThrow();
-            check(saved.success(), "an incomplete map must save successfully: " + saved.code());
-            check(savedSnapshot.validationSummaries().stream().anyMatch(value -> value.errors() > 0), "fixture must still fail map validation");
-            check(!savedSnapshot.dirty() && savedSnapshot.undoCount() == 1, "save must become clean and retain history");
-            check(map.objects().initialSpawns().size() == 1, "save must apply the edited objects");
-            var unchanged = service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack)).value().orElseThrow();
-            check(unchanged.statusKey().equals("message.codpattern.zombies.deploy.saved_invalid") && unchanged.undoCount() == 1,
-                    "saving unchanged invalid data must keep its warning and history");
-
-            Map<String, String> changed = new HashMap<>(ZombiesDeployTool.getDraft(stack).fields());
-            changed.put("posX", "1");
-            service.updateObject(player, stack, ZombiesDeployTool.getDraft(stack).withFields(changed));
-            var secondSave = service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack)).value().orElseThrow();
-            check(secondSave.undoCount() == 2, "second save must retain both operations");
-            var conflict = service.undoLast(player, stack, ZombiesDeployTool.getDraft(stack), secondSave.revision() - 1).value().orElseThrow();
-            check(conflict.statusCode().equals("undo.revision_conflict") && conflict.undoCount() == 2, "stale undo must leave history intact");
-            var undone = service.undoLast(player, stack, ZombiesDeployTool.getDraft(stack), secondSave.revision()).value().orElseThrow();
-            check(undone.dirty() && undone.redoCount() == 1, "undo after save must create an unsaved edit");
-            check("0".equals(ZombiesDeployTool.getDraft(stack).fields().get("posX")), "undo must restore fields");
-            var redone = service.redoLast(player, stack, ZombiesDeployTool.getDraft(stack), undone.revision()).value().orElseThrow();
-            check(!redone.dirty() && redone.undoCount() == 2, "redo to saved state must be clean");
-            service.undoLast(player, stack, ZombiesDeployTool.getDraft(stack), redone.revision());
-            var discarded = service.discardDraft(player, stack, ZombiesDeployTool.getDraft(stack)).value().orElseThrow();
-            check(!discarded.dirty() && discarded.undoCount() == 0 && discarded.redoCount() == 0, "close must clear history and draft");
-            check("1".equals(ZombiesDeployTool.getDraft(stack).fields().get("posX")), "discard must return to the most recent save");
-
-            changed = new HashMap<>(ZombiesDeployTool.getDraft(stack).fields());
-            changed.put("posX", "invalid");
-            var malformed = service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack).withFields(changed));
-            check(!malformed.success(), "unparseable input must not be reported as saved");
-            var cleared = service.discardDraft(player, stack, ZombiesDeployTool.getDraft(stack).withMapDraft("unfinished", BlockPos.ZERO, null)).value().orElseThrow();
-            check(!cleared.dirty() && cleared.mapPos1() == null && cleared.draftMapName().isBlank(), "close must also clear registration text and corners");
-            helper.succeed();
-        } catch (Throwable error) {
-            error.printStackTrace();
-            helper.fail("Deploy persistence regression: " + error);
-        } finally {
-            service.discardDraft(player, stack, ZombiesDeployTool.getDraft(stack));
-            if (map != null) { FPSMCore.getInstance().unregisterMap(map); }
-        }
-    }
-    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 100, required = true)
-    public static void linkedSpawnActionsUndoAndReload(GameTestHelper helper) {
-        var service = ZombiesDeployToolService.instance();
-        var player = FakePlayerFactory.getMinecraft(helper.getLevel());
-        var stack = new ItemStack(ZombiesItemRegister.ZOMBIES_DEPLOY_TOOL.get());
-        var core = FPSMCore.getInstance();
-        String name = "spawn-action-save-" + UUID.randomUUID().toString().substring(0, 8);
-        try {
-            check(service.createMap(player, stack, ZombiesDeployDraft.empty().withMapDraft(name,
-                    new BlockPos(-16, 0, -16), new BlockPos(16, 256, 16))).success(), "create map");
-            var map = (ZombiesMap) core.getMapByTypeWithName(BuiltInGameModes.ZOMBIES, name).orElseThrow();
-            var rulesFile = com.cdp.codpattern.config.zombies.ZombiesConfigPaths.zombiesMapBarrierGroups(player.server,name);
-            java.nio.file.Files.writeString(rulesFile, """
-                {"schemaVersion":2,"groups":{"10":{"entries":{"1":{"cost":100}},
-                 "spawnGroupChanges":{"enable":[1,2],"disable":[0]}},"20":{"entries":{"1":{"cost":250}}}}}
-                """);
-            for (int index = 0; index < 2; index++) {
-                var fields = new HashMap<>(ZombiesDeployFieldSchema.defaultFields(ZombiesDeployFieldSchema.BARRIER));
-                fields.put("objectId", "linked-" + index); fields.put("group", "10");
-                fields.put("entryId", "1");
-                fields.put("dimension", helper.getLevel().dimension().location().toString());
-                fields.put("areaFromX", Integer.toString(index * 2)); fields.put("areaToX", Integer.toString(index * 2));
-                fields.put("interactionX", Integer.toString(index * 2));
-                var draft = new ZombiesDeployDraft(name, ZombiesDeployFieldSchema.BARRIER, -1, ZombiesDeployFieldSchema.PROFILE_MVP3, fields);
-                var added = service.addObject(player, stack, draft);
-                check(added.success(), "add linked barrier: " + added.code());
+    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 200, required = true)
+    public static void invalidMapsSaveAndHistorySurvivesSave(GameTestHelper helper) throws Exception {
+        var origin = helper.absolutePos(new BlockPos(0,6,0));
+        String name = "incomplete-" + UUID.randomUUID().toString().substring(0,8);
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+            var room = editor.create(name,origin.offset(-2,-2,-2),origin.offset(3,12,3));
+            var view = editor.client.read(room);
+            var initial = element("initialSpawns","temporary",origin);
+            var saved = editor.save(view,List.of(editor.place(initial)));
+            var after = saved.elements().get(0);
+            check(after.layer().equals(initial.layer()) && after.anchors().equals(initial.anchors())
+                    && after.id().startsWith("survivor-"),"first save and projection");
+            check(!provider().validator().isEmpty() && !saved.revision().equals(view.revision()),"incomplete map revision");
+            var moved = anchored(after,"pos",origin.east());
+            var changed = editor.save(saved,List.of(editor.place(after,moved)));
+            var file = file(editor.level,room);
+            String latest = Files.readString(file);
+            check(!changed.revision().equals(saved.revision()) && !latest.contains("survivor-"),"anonymous saved position");
+            check(reload(editor.level,room).initialSpawns().get(0).pos().equals(origin.east()),"selected layer on disk");
+            try (var other = new ZombiesWorkbench(helper,ToolSource.MAIN_HAND)) {
+                var outdated = other.submit(delta(saved,List.of(edit(DELETE,after))));
+                check(outdated.error().equals("stale") && Files.readString(file).equals(latest),"old inverse rejected " + outdated);
+                var current = other.client.read(room);
+                var at = current.elements().get(0);
+                var inverse = anchored(at,"pos",origin);
+                var undone = other.save(current,List.of(other.place(at,inverse)));
+                check(undone.elements().get(0).anchors().equals(after.anchors()),"inverse restores position");
+                var back = undone.elements().get(0);
+                var redone = other.save(undone,List.of(other.place(back,anchored(back,"pos",origin.east()))));
+                check(redone.elements().get(0).anchors().equals(moved.anchors()) && Files.readString(file).equals(latest),
+                        "repeat action restores last saved fields");
             }
-            check(service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack)).success(), "save actions");
-            var original = map.objects();
-            var fields = new HashMap<>(ZombiesDeployTool.getDraft(stack).fields());
-            fields.put("group", "20");
-            var updated = service.updateObject(player, stack, ZombiesDeployTool.getDraft(stack).withFields(fields)).value().orElseThrow();
-            check(updated.undoCount() == 3, "changing a binding is one history entry");
-            check(service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack)).success(), "save empty actions");
-            var resolved = map.barrierGroupRulesForPreview().resolveObjects(map.objects());
-            check(!resolved.barriers().get(0).spawnGroupChanges().referencedGroups().isEmpty()
-                    && resolved.barriers().get(1).spawnGroupChanges().referencedGroups().isEmpty(), "one peer moved to empty rules");
-            var undone = service.undoLast(player, stack, ZombiesDeployTool.getDraft(stack), updated.revision()).value().orElseThrow();
-            check(undone.redoCount() == 1, "whole group is undone together");
-            var redone = service.redoLast(player, stack, ZombiesDeployTool.getDraft(stack), undone.revision()).value().orElseThrow();
-            check(!redone.dirty(), "redo restores saved empty lists");
-            service.undoLast(player, stack, ZombiesDeployTool.getDraft(stack), redone.revision());
-            check(service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack)).success(), "save restored actions");
-            check(map.objects().equals(original), "undo restores every peer action");
-            service.discardDraft(player, stack, ZombiesDeployTool.getDraft(stack));
-            check(core.unregisterMap(map), "unregister before disk reload");
-            core.getFPSMDataManager().readData();
-            var loaded = (ZombiesMap) core.getMapByTypeWithName(BuiltInGameModes.ZOMBIES, name).orElseThrow();
-            check(loaded != map && loaded.barrierGroupRulesForPreview().resolveObjects(loaded.objects())
-                    .equals(map.barrierGroupRulesForPreview().resolveObjects(original)), "disk reload preserves actions and entry bindings");
-            helper.succeed();
-        } catch (Throwable error) {
-            error.printStackTrace(); helper.fail("Spawn action persistence: " + error);
-        } finally {
-            service.discardDraft(player, stack, ZombiesDeployTool.getDraft(stack));
-            core.getMapByTypeWithName(BuiltInGameModes.ZOMBIES, name).ifPresent(core::unregisterMap);
+            try (var reopened = new ZombiesWorkbench(helper,ToolSource.OFF_HAND)) {
+                var current = reopened.client.read(room);
+                var entry = current.elements().get(0);
+                var malformed = reopened.submit(delta(current,List.of(edit(EDIT,change(entry,"group","bad")))));
+                check(!malformed.success() && Files.readString(file).equals(latest),"malformed field cannot publish");
+                var local = delta(current,List.of(edit(DELETE,entry)));
+                check(local.edits().size()==1 && reopened.client.read(room).equals(current),"discard keeps last save");
+                var unchanged = reopened.submit(delta(current,List.of()));
+                check(Files.readString(file).equals(latest) && reopened.client.read(room).revision().equals(current.revision()),
+                        "empty draft may not advance the baseline " + unchanged);
+            }
         }
+        helper.succeed();
     }
-    private static void check(boolean condition, String message) { if (!condition) { throw new AssertionError(message); } }
+
+    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 200, required = true)
+    public static void linkedSpawnActionsUndoAndReload(GameTestHelper helper) throws Exception {
+        String name = "linked-" + UUID.randomUUID().toString().substring(0,8);
+        var origin = helper.absolutePos(new BlockPos(0,6,0));
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.MAIN_HAND)) {
+            var room = editor.create(name,origin.offset(-2,-2,-2),origin.offset(4,30,4));
+            var rulesFile = ZombiesConfigPaths.zombiesMapBarrierGroups(editor.player.server,name);
+            Files.createDirectories(rulesFile.getParent());
+            String rules = """
+                    {"schemaVersion":2,"groups":{"10":{"entries":{"1":{"cost":100},"2":{"cost":150}},
+                     "spawnGroupChanges":{"enable":[1,2],"disable":[0]},
+                     "playerSpawnGroupChanges":{"enable":[1],"disable":[0]}},"20":{"entries":{"1":{"cost":250}}}}}
+                    """;
+            Files.writeString(rulesFile,rules);
+            var view = editor.client.read(room);
+            for (int i=0;i<5;i++) editor.prepareEmpty(origin.above(i*3));
+            for (int i=0;i<2;i++) {
+                var corner = origin.offset(0,15,1+i*2);
+                editor.prepareEmpty(corner);
+                editor.prepareEmpty(corner.east(2).above(2));
+            }
+            var edits = new ArrayList<Edit>();
+            for (int i=0;i<3;i++) edits.add(editor.place(change(element("zombieSpawns","z"+i,origin.above(i*3)),"group",""+i)));
+            for (int i=0;i<2;i++) edits.add(editor.place(change(element("initialSpawns","p"+i,origin.above(9+i*3)),"group",""+i)));
+            for (int i=0;i<2;i++) {
+                var pos = origin.offset(0,15,1+i*2);
+                var door = change(element("barriers","linked-"+i,pos),"group","10");
+                edits.add(editor.place(anchored(door,"areaTo",pos.east(2).above(2))));
+            }
+            for (var edit : edits) {
+                for (var entry : edit.hits().entrySet()) {
+                    var target = edit.value().anchors().get(entry.getKey());
+                    var error = com.cdp.codpattern.app.match.deployment.DeploymentPicking.verify(editor.player,entry.getValue(),false);
+                    check(error.isEmpty() && editor.level.isEmptyBlock(target),
+                            "unobstructed "+edit.value().id()+" "+entry.getKey()+" "+error+" "+editor.level.getBlockState(target));
+                }
+            }
+            var bound = editor.save(view,edits);
+            var original = map(room).objects();
+            var selected = door(bound);
+            var moved = editor.save(bound,List.of(edit(EDIT,change(selected,"group","20"))));
+            var parsed = com.cdp.codpattern.config.zombies.ZombiesBarrierGroupsConfig.parse(Files.readString(rulesFile),rulesFile);
+            var resolved = parsed.resolveObjects(map(room).objects());
+            check(resolved.barriers().get(0).spawnGroupChanges().referencedGroups().equals(Set.of(0,1,2))
+                    && resolved.barriers().get(0).playerSpawnGroupChanges().referencedGroups().equals(Set.of(0,1))
+                    && resolved.barriers().get(1).spawnGroupChanges().referencedGroups().isEmpty(),"one peer moved to empty rules");
+            try (var other = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+                var undo = other.save(other.client.read(room),List.of(edit(EDIT,selected)));
+                check(map(room).objects().equals(original),"one inverse restores every binding");
+                var redo = other.save(undo,List.of(edit(EDIT,door(moved))));
+                check(door(redo).equals(door(moved)) && parsed.resolveObjects(map(room).objects()).equals(resolved),
+                        "redo restores published empty actions");
+                try (var restore = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+                    restore.save(restore.client.read(room),List.of(edit(EDIT,selected)));
+                }
+                check(map(room).objects().equals(original) && parsed.resolveObjects(reload(editor.level,room))
+                        .equals(parsed.resolveObjects(original)),"disk reload preserves entry references and group actions");
+            }
+            try (var invalid = new ZombiesWorkbench(helper,ToolSource.OFF_HAND)) {
+                var current = invalid.client.read(room);
+                var value = Files.readString(file(editor.level,room));
+                for (var mismatch : List.of(change(selected,"entryId","0"),change(selected,"entryId","3"),
+                        change(selected,"group","999"),change(selected,"blocksPlayersOnly","false"),
+                        change(selected,"spawnGroupChanges","0")))
+                    check(!invalid.submit(delta(current,List.of(edit(EDIT,mismatch)))).success(),"unsafe binding " + mismatch);
+                check(Files.readString(file(editor.level,room)).equals(value) && rules.equals(Files.readString(rulesFile)),
+                        "rule file is authoritative, rejected deltas never rewrite either file");
+            }
+        }
+        helper.succeed();
+    }
+
+    private static Element door(DeploymentView view) {
+        return view.elements().stream().filter(e -> e.id().equals("linked-1")).findFirst().orElseThrow();
+    }
+
+    private static void check(boolean value,String message) {
+        if (!value) throw new AssertionError(message);
+    }
 }

@@ -373,7 +373,7 @@ public final class ZombiesObjectLabelWorldRenderer {
         if (payload.getBoolean(PAYLOAD_CLEARED)) return new ObjectLabel(title, "已开启", READY_COLOR);
         if (payload.contains("barrierGroupConfigured") && !payload.getBoolean("barrierGroupConfigured")) {
             return new ObjectLabel(title, net.minecraft.network.chat.Component.translatable(
-                    "gui.codpattern.zombies.deploy.barrier_rules.unconfigured").getString(), DISABLED_COLOR);
+                    "gui.codpattern.zombies.barrier_rules.unconfigured").getString(), DISABLED_COLOR);
         }
         String detail = net.minecraft.network.chat.Component.translatable("hud.codpattern.zombies.barrier.entry_price",
                 title, Math.max(0, payload.getInt(ZombiesObjectStateKeys.PAYLOAD_COST))).getString();
@@ -475,7 +475,7 @@ public final class ZombiesObjectLabelWorldRenderer {
     ) {
         if (payload.contains("barrierGroupConfigured") && !payload.getBoolean("barrierGroupConfigured")) {
             return new ObjectLabel(title, net.minecraft.network.chat.Component.translatable(
-                    "gui.codpattern.zombies.deploy.barrier_rules.unconfigured").getString(), titleColor, DISABLED_COLOR);
+                    "gui.codpattern.zombies.barrier_rules.unconfigured").getString(), titleColor, DISABLED_COLOR);
         }
         String detail = action + " - " + Math.max(0, payload.getInt(ZombiesObjectStateKeys.PAYLOAD_COST)) + "点";
         return new ObjectLabel(title, detail, titleColor, enabled ? ACTIVE_COLOR : DISABLED_COLOR);

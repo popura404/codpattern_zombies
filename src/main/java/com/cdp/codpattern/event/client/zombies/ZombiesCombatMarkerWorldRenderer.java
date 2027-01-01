@@ -1,16 +1,14 @@
 package com.cdp.codpattern.event.client.zombies;
 
+import com.cdp.codpattern.client.gui.modern.UiCanvas;
 import com.cdp.codpattern.client.render.CombatMarkerWorldRenderer;
 import com.cdp.codpattern.client.zombies.ClientZombiesState;
 import com.cdp.codpattern.zombiesaddon.ZombiesAddonConstants;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Font;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.Vec3;
@@ -19,12 +17,14 @@ import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 
+import org.joml.Matrix4f;
+
 import java.util.Set;
 import java.util.UUID;
 
 @Mod.EventBusSubscriber(modid = ZombiesAddonConstants.MOD_ID, value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.FORGE)
 public final class ZombiesCombatMarkerWorldRenderer {
-    private static final double MIN_RENDER_DEPTH = 0.05D;
+    private static final double HEAD_CLEARANCE = 0.04D;
 
     private ZombiesCombatMarkerWorldRenderer() {
     }
@@ -51,24 +51,10 @@ public final class ZombiesCombatMarkerWorldRenderer {
             return;
         }
 
-        int screenHeight = Math.max(1, minecraft.getWindow().getHeight());
-        double tanHalfFov = event.getProjectionMatrix().m11() == 0.0f
-                ? 0.0D
-                : Math.abs(1.0D / event.getProjectionMatrix().m11());
-        if (tanHalfFov <= 0.0D) {
-            return;
-        }
-
         Vec3 cameraPos = camera.getPosition();
-        Vec3 cameraForward = CombatMarkerWorldRenderer.toVec3(camera.getLookVector()).normalize();
-        PoseStack poseStack = event.getPoseStack();
-        Font font = minecraft.font;
-        MultiBufferSource.BufferSource bufferSource = minecraft.renderBuffers().bufferSource();
-
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.disableDepthTest();
-        RenderSystem.disableCull();
+        var projection = new Matrix4f(RenderSystem.getProjectionMatrix())
+                .mul(RenderSystem.getModelViewMatrix()).mul(event.getPoseStack().last().pose());
+        CombatMarkerWorldRenderer markers = null;
         try {
             for (UUID entityId : activeZombieIds) {
                 Entity entity = findClientEntity(level, entityId);
@@ -82,34 +68,14 @@ public final class ZombiesCombatMarkerWorldRenderer {
                     continue;
                 }
 
-                Vec3 anchor = CombatMarkerWorldRenderer.interpolateHeadPos(livingEntity, event.getPartialTick());
-                Vec3 relative = anchor.subtract(cameraPos);
-                double depth = relative.dot(cameraForward);
-                if (depth <= MIN_RENDER_DEPTH) {
-                    continue;
-                }
-
-                float pixelScale = (float) ((2.0D * depth * tanHalfFov) / screenHeight);
-                if (!Float.isFinite(pixelScale) || pixelScale <= 0.0f) {
-                    continue;
-                }
-
-                CombatMarkerWorldRenderer.renderEnemyMarker(
-                        poseStack,
-                        bufferSource,
-                        font,
-                        minecraft,
-                        relative,
-                        pixelScale,
-                        livingEntity.getHealth(),
-                        Math.max(1.0f, livingEntity.getMaxHealth()),
-                        livingEntity.getDisplayName().getString());
+                Vec3 anchor = livingEntity.getPosition(event.getPartialTick())
+                        .add(0, livingEntity.getBbHeight() + HEAD_CLEARANCE, 0);
+                if (markers == null) markers = new CombatMarkerWorldRenderer(minecraft);
+                markers.drawEnemy(projection, anchor.subtract(cameraPos), livingEntity);
             }
-            bufferSource.endBatch();
+            if (markers != null) markers.drawLabels();
         } finally {
-            RenderSystem.enableCull();
-            RenderSystem.enableDepthTest();
-            RenderSystem.disableBlend();
+            if (markers != null) UiCanvas.flush();
         }
     }
 

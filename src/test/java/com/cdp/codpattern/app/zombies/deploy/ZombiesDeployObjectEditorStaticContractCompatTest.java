@@ -1,73 +1,57 @@
 package com.cdp.codpattern.app.zombies.deploy;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import com.cdp.codpattern.app.match.deployment.api.DeploymentDescriptor.*;
+import com.cdp.codpattern.app.zombies.deploy.v2.ZombiesDeploymentModule;
+import java.nio.file.*;
+import java.util.*;
 
 public final class ZombiesDeployObjectEditorStaticContractCompatTest {
-    private static final Path EDITOR = Path.of("src/main/java/com/cdp/codpattern/app/zombies/deploy/ZombiesDeployObjectEditor.java");
-
-    private ZombiesDeployObjectEditorStaticContractCompatTest() {
-    }
-
     public static void main(String[] args) throws Exception {
-        String editor = read(EDITOR);
-        requireContains(editor,
-                "private static int nextIndexAfterDelete(int deletedIndex, int newSize) {\n        return newSize <= 0 ? -1 : Math.min(deletedIndex, newSize - 1);\n    }",
-                "delete should select next object at same index, previous tail object, or clear selection");
-        requireContains(editor,
-                "if (selectedIndex < 0) {\n            return mergedFields(type, Map.of());\n        }",
-                "fieldsForSelection should return default fields for no selection");
-        requireContains(editor,
-                "yield success(updated, type, nextIndex, fieldsForSelection(updated, type, nextIndex), 1);",
-                "delete should rebuild fields from the post-delete selected object");
-        requireContains(editor,
-                "withAmmoBoxes(objects, List.of()),\n                    type,\n                    -1,\n                    mergedFields(type, Map.of()),\n                    objects.ammoBoxes().size())",
-                "clear should empty ammo boxes and clear selected index");
-        requireContains(editor,
-                "withBarriers(objects, List.of()),\n                    type,\n                    -1,\n                    mergedFields(type, Map.of()),\n                    objects.barriers().size())",
-                "clear should empty barriers and clear selected index");
-        requireContains(editor,
-                "withPowerSwitch(objects, Optional.empty()),\n                    type,\n                    -1,\n                    mergedFields(type, Map.of()),\n                    objects.powerSwitch().isPresent() ? 1 : 0)",
-                "clear should remove power switch and clear selected index");
-        requireContains(editor,
-                "return EditResult.failure(failure.code, failure.getMessage(), objects, selectedIndex, resolvedFields);",
-                "editor failures should keep original objects and selected index");
-        requireAbsent(editor,
-                "MAX_INITIAL_PLAYER_SPAWNS",
-                "player spawn points across multiple areas must not share a four-point cap");
-        requireAbsent(editor,
-                "requireInitialSpawnCapacity",
-                "player spawn add and duplicate must not enforce the old total cap");
-        requireContains(editor,
-                "case ZombiesDeployFieldSchema.POWER_SWITCH -> {\n                if (objects.powerSwitch().isPresent()) {\n                    throw failure(\"object.single_exists\", \"power_switch already exists; update or delete it first\");\n                }",
-                "only power switch add path should enforce a single existing object");
-        requireContains(editor,
-                "case ZombiesDeployFieldSchema.POWER_SWITCH ->\n                    EditResult.failure(\"object.single_type\", \"power_switch cannot be duplicated\", objects, 0, fieldsForSelection(objects, type, 0));",
-                "only power switch duplicate path should enforce single-object duplication");
-        requireAbsent(editor,
-                "case ZombiesDeployFieldSchema.ZOMBIE_SPAWN ->\n                    EditResult.failure(\"object.single_type\"",
-                "zombie spawns must remain duplicable");
-        requireAbsent(editor,
-                "case ZombiesDeployFieldSchema.BARRIER ->\n                    EditResult.failure(\"object.single_type\"",
-                "barriers must remain duplicable");
-
-        System.out.println("PASS zombies deploy object editor static contract compat");
-    }
-
-    private static String read(Path path) throws IOException {
-        return Files.readString(path).replace("\r\n", "\n");
-    }
-
-    private static void requireContains(String text, String expected, String message) {
-        if (!text.contains(expected)) {
-            throw new AssertionError(message + ": missing `" + expected + "`");
+        var provider = ZombiesDeploymentModule.providers().get(0);
+        var schema = provider.descriptor();
+        if (!schema.mode().equals("zombies") || !schema.create() || !schema.resize()
+                || provider.resources().orElseThrow().managementLayout().isEmpty())
+            throw new AssertionError("required create, resize and management support");
+        var layers = schema.layers().stream().map(layer -> layer.id()).toList();
+        if (!layers.equals(List.of("initialSpawns","zombieSpawns","barriers","weaponWalls","ammoBoxes",
+                "armorStations","powerSwitch","sodaMachines","ultimateMachines","mysteryBoxes")))
+            throw new AssertionError(layers);
+        for (var layer : schema.layers()) {
+            var expected = EnumSet.of(Action.ADD,Action.EDIT,Action.MOVE,Action.DELETE,Action.CLEAR);
+            boolean point = layer.shape()==Shape.POINT;
+            if (point) expected.add(Action.ROTATE);
+            if (layer.section().equals("facilities")) expected.add(Action.REPAIR);
+            if (!layer.actions().equals(expected) || layer.scope() != Scope.GLOBAL
+                    || layer.cardinality() != (layer.id().equals("powerSwitch") ? Cardinality.SINGLE : Cardinality.MANY)
+                    || layer.anchors().values().stream().anyMatch(p -> p != (point ? Pick.STANDING : Pick.ADJACENT)))
+                throw new AssertionError("layer contract " + layer);
         }
-    }
-
-    private static void requireAbsent(String text, String unexpected, String message) {
-        if (text.contains(unexpected)) {
-            throw new AssertionError(message + ": found `" + unexpected + "`");
+        var source = Path.of("src/main/java/com/cdp/codpattern");
+        var module = source.resolve("app/zombies");
+        var edit = Files.readString(module.resolve("deploy/v2/ZombiesEdit.java"));
+        var startup = Files.readString(source.resolve("compat/fpsmatch/map/zombies/ZombiesMap.java"));
+        var facilities = Files.readString(module.resolve("deploy/v2/ZombiesFacilities.java"));
+        var service = Files.readString(module.resolve("service/ZombiesPurchasableBlockService.java"));
+        for (String token : List.of("validateInput(","ZombiesObjectOccupancy.firstConflict(","rules.bindingIssues(",
+                "ZombiesMapValidator.validWeaponLevel(","original.raw().deepCopy()","DEFERRED.contains(code)"))
+            if (!edit.contains(token)) throw new AssertionError("writer or validator missing " + token);
+        if (!startup.contains("ZombiesObjectOccupancy.firstConflict(")
+                || !startup.contains("ZombiesPurchasableBlockService.matches(") || !startup.contains("DeploymentPicking.standing("))
+            throw new AssertionError("startup preflight");
+        if (!facilities.contains("placements(base.elements())") || !facilities.contains("placements(candidate.elements())"))
+            throw new AssertionError("resource plans require both snapshots");
+        for (String file : List.of(facilities,service,edit))
+            for (String forbidden : List.of("setBlock(","setBlockAndUpdate(","ensureMissingObjects(",".synchronize(","FPSMCore.getInstance()"))
+                if (file.contains(forbidden)) throw new AssertionError("bypassed transaction " + forbidden);
+        try (var walk = Files.walk(Path.of("src/main/java"))) {
+            for (Path file : walk.filter(path -> path.toString().endsWith(".java")).toList()) {
+                String content = Files.readString(file);
+                for (String retired : List.of("ZombiesDeployTool","ZombiesDeployDraft","ZombiesDeployPreview",
+                        "ZombiesDeploySessionOverlay","ZombiesNetworkPacketContributor","ZombiesHeldToolPreviewContributor",
+                        "zombies_deploy_tool","ZombiesBoundTool","ZombiesDeployObjectEditor"))
+                    if (content.contains(retired)) throw new AssertionError(file+" resurrects "+retired);
+            }
         }
+        System.out.println("PASS descriptor actions, cardinality, validator, managed world changes and retired paths");
     }
 }

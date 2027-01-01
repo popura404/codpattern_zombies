@@ -1,5 +1,8 @@
 package com.cdp.codpattern.compat.fpsmatch.map.zombies;
 
+import net.minecraft.core.BlockPos;
+import com.cdp.codpattern.app.zombies.validation.ZombiesObjectOccupancy;
+import com.cdp.codpattern.app.match.deployment.DeploymentPicking;
 import com.cdp.codpattern.app.match.BuiltInGameModes;
 import com.cdp.codpattern.app.match.ModeRoomHandle;
 import com.cdp.codpattern.app.match.model.ModePlayerValue;
@@ -209,8 +212,13 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
         this.powerService = new ZombiesPowerService(
                 economyService,
                 powered -> {
-                    if (getServerLevel() != null && com.phasetranscrystal.fpsmatch.core.FPSMCore.getInstance().isRegistered(this))
-                        powerSwitchBlockStateService.setPowered(runtimeObjects().powerSwitch(), powered);
+                    var world = getServerLevel();
+                    if (world == null || !world.getServer().isSameThread()
+                            || !com.phasetranscrystal.fpsmatch.core.FPSMCore.getInstance().isRegistered(this)) return;
+                    runtimeObjects().powerSwitch()
+                            .filter(data -> world.dimension().equals(data.dimension())
+                                    && getMapArea().getBlockInclusiveAABB().contains(data.pos().getCenter()))
+                            .ifPresent(data -> powerSwitchBlockStateService.setPowered(data, powered));
                 });
         this.buffService = new ZombiesBuffService(economyService, powerService);
         this.buffRuntimeEffectService = new ZombiesBuffRuntimeEffectService(playerStateService);
@@ -979,7 +987,49 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
         List<ZombiesValidationIssue> issues = new java.util.ArrayList<>(
                 rulesValidationIssues == null ? List.of() : rulesValidationIssues);
         issues.addAll(serverConfig().getBarrierGroups().bindingIssues(objects.barriers(), objects.zombieSpawns(), objects.initialSpawns()));
+        if (!ZombiesObjectOccupancy.windowsFit(objects, getServerLevel().dimension().location().toString(),
+                getMapArea().getBlockInclusiveAABB())) {
+            issues.add(ZombiesValidationIssue.error(ZombiesErrorCode.of("map.hidden_window"),
+                    "windows", "Check the dimension and bounds of the hidden window"));
+        }
+        ZombiesObjectOccupancy.firstConflict(objects).ifPresent(c -> issues.add(ZombiesValidationIssue.error(
+                ZombiesErrorCode.of("map.occupied"), c.layer() + "." + c.index(), c.position().toShortString())));
+        for (var spawn : objects.initialSpawns()) checkStanding(issues, "initialSpawns", spawn.dimension(), spawn.pos());
+        for (var spawn : objects.zombieSpawns()) checkStanding(issues, spawn.objectId(), spawn.dimension(), spawn.pos());
+        for (var placement : ZombiesPurchasableBlockService.placements(objects)) {
+            if (!resolveStartupTarget(placement.dimension(), placement.pos())
+                    || !ZombiesPurchasableBlockService.matches(getServerLevel(), placement))
+                issues.add(ZombiesValidationIssue.error(ZombiesErrorCode.of("map.facility_mismatch"),
+                        placement.objectId(), "Check the loaded facility and its facing before starting"));
+        }
         return List.copyOf(issues);
+    }
+
+    /** Only the real start preflight may open persisted terrain. Catalog and editor reads stay passive. */
+    private boolean resolveStartupTarget(ResourceKey<Level> dimension, BlockPos pos) {
+        var level = getServerLevel();
+        if (pos == null || !level.dimension().equals(dimension) || !level.getServer().isSameThread()
+                || !level.isInWorldBounds(pos) || !level.getWorldBorder().isWithinBounds(pos)
+                || !getMapArea().getBlockInclusiveAABB().contains(pos.getCenter())) return false;
+        var chunks = level.getChunkSource();
+        var key = new net.minecraft.world.level.ChunkPos(pos);
+        if (chunks.getChunkNow(key.x,key.z) != null) return true;
+        try {
+            // A missing or incomplete chunk is not a request to generate new terrain.
+            var saved = chunks.chunkMap.read(key).join().orElse(null);
+            if (saved == null || saved.getInt("xPos") != key.x || saved.getInt("zPos") != key.z
+                    || !Set.of("minecraft:full", "full").contains(saved.getString("Status"))) return false;
+            return level.getChunkAt(pos) != null;
+        } catch (java.util.concurrent.CompletionException unavailable) {
+            return false;
+        }
+    }
+
+    private void checkStanding(List<ZombiesValidationIssue> issues, String subject, ResourceKey<Level> dimension, BlockPos feet) {
+        String error = resolveStartupTarget(dimension, feet)
+                ? DeploymentPicking.standing(getServerLevel(), feet, null) : "unloaded";
+        if (!error.isEmpty()) issues.add(ZombiesValidationIssue.error(
+                ZombiesErrorCode.of("map.unsafe_spawn"), subject, error));
     }
 
     /** Deployment reads fresh rules only outside a match; live views use the frozen startup bundle. */
@@ -988,7 +1038,7 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
         if (getServerLevel() == null || getServerLevel().getServer() == null) {
             return serverConfig().getBarrierGroups();
         }
-        return com.cdp.codpattern.config.zombies.ZombiesBarrierGroupsConfig.load(
+        return com.cdp.codpattern.config.zombies.ZombiesBarrierGroupsConfig.inspect(
                 ZombiesConfigPaths.zombiesMapBarrierGroups(getServerLevel().getServer(), getMapName()));
     }
 
@@ -1585,20 +1635,10 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
                             barrierPreflight.logMessage());
                 }
                 placeRuntimeBarrierBlocks();
-                ZombiesPurchasableBlockService.PlacementChanges purchasePointChanges;
-                try {
-                    purchasePointChanges = ZombiesPurchasableBlockService.ensureMissingObjects(
-                            runtimeObjects(), ZombiesMap.this::levelForDimension);
-                } catch (RuntimeException failure) {
-                    clearRuntimeBarrierBlocks();
-                    clearFrozenObjectsAndResetRuntime();
-                    throw failure;
-                }
                 return ZombiesServiceResult.success(Optional.of(new StartupRollbackAction(
                         "restore_startup_positions_and_barrier_blocks",
                         ignored -> {
                             clearRuntimeBarrierBlocks();
-                            purchasePointChanges.rollback();
                             clearFrozenObjectsAndResetRuntime();
                             restoreStartupPositions(positions);
                             return ZombiesServiceResult.ok();

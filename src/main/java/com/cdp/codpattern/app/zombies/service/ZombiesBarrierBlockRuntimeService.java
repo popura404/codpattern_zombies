@@ -2,6 +2,7 @@ package com.cdp.codpattern.app.zombies.service;
 
 import com.cdp.codpattern.app.zombies.service.navigation.NavigationWorldChanges;
 
+import com.cdp.codpattern.app.match.deployment.DeploymentFacilities;
 import com.cdp.codpattern.app.match.model.RoomId;
 import com.cdp.codpattern.app.zombies.map.object.ZombiesBarrierData;
 import com.cdp.codpattern.common.block.CodPatternBlockRegister;
@@ -79,10 +80,15 @@ public final class ZombiesBarrierBlockRuntimeService {
     }
 
     private void saveLedger() {
+        saveLedger(Set.of());
+    }
+
+    private void saveLedger(Set<CellKey> released) {
         if (ledgerPath == null) return; // No server in pure geometry/contract fixtures.
         if (ledgerFailure != null) throw ledgerFailure;
         try {
-            var saved = cells.values().stream().map(cell -> new StoredCell(cell.roomId().encode(),
+            var saved = cells.values().stream().filter(cell -> !released.contains(cell.key()))
+                    .map(cell -> new StoredCell(cell.roomId().encode(),
                     cell.dimension().location().toString(), cell.pos().getX(), cell.pos().getY(), cell.pos().getZ(),
                     cell.objectId(), cell.group())).toList();
             java.nio.file.Files.createDirectories(ledgerPath.getParent());
@@ -135,7 +141,7 @@ public final class ZombiesBarrierBlockRuntimeService {
                     continue;
                 }
                 BlockState currentState = level.getBlockState(pos);
-                if (!currentState.isAir() && !currentState.is(CodPatternBlockRegister.ZOMBIES_PLAYER_BARRIER.get())) {
+                if (!currentState.isAir() || cellsByLocation.containsKey(new LocationKey(level.dimension(), pos))) {
                     skippedNonAir++;
                     continue;
                 }
@@ -145,10 +151,8 @@ public final class ZombiesBarrierBlockRuntimeService {
                 cellsByLocation.computeIfAbsent(cell.locationKey(), ignored -> ConcurrentHashMap.newKeySet()).add(key);
                 indexCell(cell);
                 saveLedger(); // Record the footprint before modifying world blocks.
-                boolean barrierAlreadyPresent = currentState.is(CodPatternBlockRegister.ZOMBIES_PLAYER_BARRIER.get());
-                if (barrierAlreadyPresent
-                        || level.setBlock(pos, CodPatternBlockRegister.ZOMBIES_PLAYER_BARRIER.get().defaultBlockState(), Block.UPDATE_ALL)) {
-                    if (!barrierAlreadyPresent) NavigationWorldChanges.blockChanged(level, pos, "room-barrier-placed");
+                if (level.setBlock(pos, CodPatternBlockRegister.ZOMBIES_PLAYER_BARRIER.get().defaultBlockState(), Block.UPDATE_ALL)) {
+                    NavigationWorldChanges.blockChanged(level, pos, "room-barrier-placed");
                     placedCells++;
                 }
             }
@@ -181,7 +185,7 @@ public final class ZombiesBarrierBlockRuntimeService {
                 }
                 scannedCells++;
                 BlockState state = level.getBlockState(pos);
-                if (state.isAir() || state.is(CodPatternBlockRegister.ZOMBIES_PLAYER_BARRIER.get())) {
+                if (state.isAir() && !cellsByLocation.containsKey(new LocationKey(level.dimension(), pos))) {
                     fillableAirCells++;
                     continue;
                 }
@@ -241,11 +245,7 @@ public final class ZombiesBarrierBlockRuntimeService {
     public CleanupSummary clearAll(Function<ResourceKey<Level>, ServerLevel> levelResolver) {
         loadLedger();
         Set<CellKey> keys = new LinkedHashSet<>(cells.keySet());
-        CleanupSummary summary = clearKeys(null, keys, levelResolver);
-        cellsByLocation.clear();
-        cellsByObject.clear();
-        cellsByGroup.clear();
-        return summary;
+        return clearKeys(null, keys, levelResolver);
     }
 
     public CleanupSummary scanAndClearRoomResidue(
@@ -253,27 +253,9 @@ public final class ZombiesBarrierBlockRuntimeService {
             Collection<ZombiesBarrierData> barriers,
             Function<ResourceKey<Level>, ServerLevel> levelResolver
     ) {
-        loadLedger();
-        Objects.requireNonNull(roomId, "roomId");
-        int removed = 0;
-        int scanned = 0;
-        for (ZombiesBarrierData barrier : safeBarriers(barriers)) {
-            ServerLevel level = resolveLevel(levelResolver, barrier.dimension());
-            if (level == null) {
-                continue;
-            }
-            for (BlockPos pos : wallCells(barrier)) {
-                scanned++;
-                if (isBarrierBlock(level, pos)
-                        && !hasOtherRoomCellAt(roomId, barrier.dimension(), pos)
-                        && level.setBlock(pos, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL)) {
-                    NavigationWorldChanges.blockChanged(level, pos, "room-barrier-cleared");
-                    removed++;
-                }
-            }
-        }
-        clearRoom(roomId, levelResolver);
-        return new CleanupSummary(roomId, scanned, removed);
+        // Geometry is not proof of ownership. The ledger also covers barriers moved or removed
+        // from the definition since placement, and only those recorded cells may be cleaned up.
+        return clearRoom(roomId, levelResolver);
     }
 
     public Optional<BarrierCell> cellAt(Level level, BlockPos pos) {
@@ -305,54 +287,45 @@ public final class ZombiesBarrierBlockRuntimeService {
                 .findFirst();
     }
 
+    /** The ledger can outlive a block until cleanup is durable. Only a live block is interactive. */
     public boolean isActiveCell(Level level, BlockPos pos) {
-        return cellAt(level, pos).isPresent();
-    }
-
-    public void onBarrierBlockRemoved(Level level, BlockPos pos) {
-        if (level == null || pos == null) {
-            return;
-        }
-        Set<CellKey> keys = cellsByLocation.get(new LocationKey(level.dimension(), pos.immutable()));
-        if (keys != null) {
-            List.copyOf(keys).forEach(this::removeIndex);
-        }
+        return cellAt(level, pos).isPresent() && level.hasChunkAt(pos)
+                && level.getBlockState(pos).is(CodPatternBlockRegister.ZOMBIES_PLAYER_BARRIER.get());
     }
 
     public static List<BlockPos> wallCells(ZombiesBarrierData barrier) {
         if (barrier == null || barrier.areaFrom() == null || barrier.areaTo() == null) {
             return List.of();
         }
-        BlockPos from = barrier.areaFrom();
-        BlockPos to = barrier.areaTo();
-        int minX = Math.min(from.getX(), to.getX());
-        int maxX = Math.max(from.getX(), to.getX());
-        int minY = Math.min(from.getY(), to.getY());
-        int maxY = Math.max(from.getY(), to.getY());
-        int minZ = Math.min(from.getZ(), to.getZ());
-        int maxZ = Math.max(from.getZ(), to.getZ());
-        List<BlockPos> positions = new ArrayList<>();
-        for (int x = minX; x <= maxX; x++) {
-            for (int y = minY; y <= maxY; y++) {
-                for (int z = minZ; z <= maxZ; z++) {
-                    positions.add(new BlockPos(x, y, z));
-                }
-            }
-        }
-        return List.copyOf(positions);
+        return wallCells(barrier.areaFrom(), barrier.areaTo());
+    }
+
+    /** Bounded in both deployment validation and runtime residue cleanup, including malformed old maps. */
+    public static List<BlockPos> wallCells(BlockPos from, BlockPos to) {
+        var shape = geometry(from, to);
+        if (!shape.straightWall() || shape.horizontalLength() > MAX_HORIZONTAL_LENGTH || shape.height() > MAX_HEIGHT)
+            return List.of();
+        var cells = new ArrayList<BlockPos>(shape.cellCount());
+        // Match the existing X/Y/Z order, including at Integer.MAX_VALUE.
+        for (long x = Math.min(from.getX(),to.getX()); x <= Math.max(from.getX(),to.getX()); ++x)
+            for (long y = Math.min(from.getY(),to.getY()); y <= Math.max(from.getY(),to.getY()); ++y)
+                for (long z = Math.min(from.getZ(),to.getZ()); z <= Math.max(from.getZ(),to.getZ()); ++z)
+                    cells.add(new BlockPos((int)x,(int)y,(int)z));
+        return List.copyOf(cells);
     }
 
     public static BarrierGeometry geometry(ZombiesBarrierData barrier) {
-        if (barrier == null || barrier.areaFrom() == null || barrier.areaTo() == null) {
-            return BarrierGeometry.invalid(0, 0, 0);
-        }
-        BlockPos from = barrier.areaFrom();
-        BlockPos to = barrier.areaTo();
-        int horizontalLength = Math.max(Math.abs(from.getX() - to.getX()), Math.abs(from.getZ() - to.getZ())) + 1;
-        int height = Math.abs(from.getY() - to.getY()) + 1;
-        int cellCount = horizontalLength * height;
-        boolean straightWall = from.getX() == to.getX() || from.getZ() == to.getZ();
-        return new BarrierGeometry(straightWall, horizontalLength, height, cellCount);
+        return barrier == null ? BarrierGeometry.invalid(0, 0, 0) : geometry(barrier.areaFrom(), barrier.areaTo());
+    }
+
+    public static BarrierGeometry geometry(BlockPos from, BlockPos to) {
+        if (from == null || to == null) return BarrierGeometry.invalid(0, 0, 0);
+        long width = 1L + Math.max(Math.abs((long)from.getX() - to.getX()), Math.abs((long)from.getZ() - to.getZ()));
+        long height = 1L + Math.abs((long)from.getY() - to.getY());
+        int w = (int)Math.min(Integer.MAX_VALUE, width);
+        int h = (int)Math.min(Integer.MAX_VALUE, height);
+        boolean straight = from.getX() == to.getX() || from.getZ() == to.getZ();
+        return new BarrierGeometry(straight, w, h, (int)Math.min(Integer.MAX_VALUE, (long)w * h));
     }
 
     public static ResidueScanPlan residueScanPlan(Collection<ZombiesBarrierData> barriers) {
@@ -374,39 +347,58 @@ public final class ZombiesBarrierBlockRuntimeService {
             Collection<CellKey> keys,
             Function<ResourceKey<Level>, ServerLevel> levelResolver
     ) {
-        if (keys == null || keys.isEmpty()) {
-            saveLedger();
-            return CleanupSummary.empty(requestedRoomId);
-        }
-        int scanned = 0;
-        int removed = 0;
-        List<String> pending = new ArrayList<>();
+        if (keys == null || keys.isEmpty()) return CleanupSummary.empty(requestedRoomId);
+        var released = new LinkedHashSet<CellKey>();
+        var locations = new LinkedHashSet<LocationKey>();
         for (CellKey key : List.copyOf(keys)) {
             BarrierCell cell = cells.get(key);
-            if (cell == null || requestedRoomId != null && !requestedRoomId.equals(cell.roomId())) {
-                removeIndex(key);
-                continue;
+            if (cell == null || requestedRoomId != null && !requestedRoomId.equals(cell.roomId())) continue;
+            released.add(key);
+            locations.add(cell.locationKey());
+        }
+        if (released.isEmpty()) return CleanupSummary.empty(requestedRoomId);
+
+        // Legacy ledgers may share a cell. Leave it in place while any other owner is present.
+        int removed = 0;
+        var verify = new LinkedHashMap<ServerLevel,List<BlockPos>>();
+        for (var location : locations) {
+            var owners = cellsByLocation.get(location);
+            if (owners == null || owners.isEmpty())
+                throw new IllegalStateException("Missing barrier owner at " + location);
+            if (!released.containsAll(owners)) continue;
+            var level = resolveLevel(levelResolver, location.dimension());
+            var pos = location.pos();
+            if (level == null || !level.dimension().equals(location.dimension()) || !level.isInWorldBounds(pos)
+                    || !level.getWorldBorder().isWithinBounds(pos))
+                throw new IllegalStateException("Barrier cleanup unavailable at " + location);
+            level.getChunkAt(pos);
+            if (isBarrierBlock(level, pos)) {
+                if (!level.setBlock(pos, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL)
+                        || isBarrierBlock(level, pos))
+                    throw new IllegalStateException("Barrier cleanup pending at " + location);
+                NavigationWorldChanges.blockChanged(level, pos, "room-barrier-cleanup");
+                removed++;
             }
-            scanned++;
-            ServerLevel level = resolveLevel(levelResolver, key.dimension());
-            boolean sharedLocation = hasOtherCellAt(key);
-            if (!sharedLocation) {
-                if (level == null) { pending.add(key.toString()); continue; }
-                level.getChunkAt(key.pos());
-                if (isBarrierBlock(level, key.pos())) {
-                    if (level.setBlock(key.pos(), net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL)
-                            && !isBarrierBlock(level, key.pos())) {
-                        NavigationWorldChanges.blockChanged(level, key.pos(), "room-barrier-cleanup");
-                        removed++;
-                    }
-                    else { pending.add(key.toString()); continue; }
+            // A previous attempt may have cleared memory before the chunk write completed.
+            verify.computeIfAbsent(level, ignored -> new ArrayList<>()).add(pos);
+        }
+        try {
+            for (var entry : verify.entrySet()) {
+                var positions = entry.getValue();
+                for (int start = 0; start < positions.size(); start += MAX_CELLS_PER_ROOM) {
+                    var batch = positions.subList(start, Math.min(start + MAX_CELLS_PER_ROOM, positions.size()));
+                    if (!DeploymentFacilities.confirmRemoval(entry.getKey(),
+                            CodPatternBlockRegister.ZOMBIES_PLAYER_BARRIER.get(), batch))
+                        throw new IllegalStateException("Barrier cleanup awaiting chunk save for " + requestedRoomId);
                 }
             }
-            removeIndex(key);
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException("Cannot confirm barrier cleanup for " + requestedRoomId, failure);
         }
-        saveLedger();
-        if (!pending.isEmpty()) throw new IllegalStateException("Barrier cleanup pending: " + pending);
-        return new CleanupSummary(requestedRoomId, scanned, removed);
+        // Keep both management guards and the on-disk footprint until the whole operation is durable.
+        saveLedger(released);
+        released.forEach(this::removeIndex);
+        return new CleanupSummary(requestedRoomId, released.size(), removed);
     }
 
     private static ServerLevel resolveLevel(
@@ -427,36 +419,6 @@ public final class ZombiesBarrierBlockRuntimeService {
                 .add(cell.key());
         cellsByGroup.computeIfAbsent(new RoomGroupKey(cell.roomId(), cell.dimension(), cell.group()), ignored -> ConcurrentHashMap.newKeySet())
                 .add(cell.key());
-    }
-
-    private boolean hasOtherCellAt(CellKey key) {
-        Set<CellKey> keys = cellsByLocation.get(new LocationKey(key.dimension(), key.pos()));
-        if (keys == null || keys.isEmpty()) {
-            return false;
-        }
-        for (CellKey other : keys) {
-            if (!key.equals(other) && cells.containsKey(other)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean hasOtherRoomCellAt(RoomId roomId, ResourceKey<Level> dimension, BlockPos pos) {
-        if (roomId == null || dimension == null || pos == null) {
-            return false;
-        }
-        Set<CellKey> keys = cellsByLocation.get(new LocationKey(dimension, pos.immutable()));
-        if (keys == null || keys.isEmpty()) {
-            return false;
-        }
-        for (CellKey key : keys) {
-            BarrierCell cell = cells.get(key);
-            if (cell != null && !roomId.equals(cell.roomId())) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private void removeIndex(CellKey key) {

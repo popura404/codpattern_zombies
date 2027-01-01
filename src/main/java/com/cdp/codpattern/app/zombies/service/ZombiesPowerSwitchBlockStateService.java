@@ -1,6 +1,7 @@
 package com.cdp.codpattern.app.zombies.service;
 
 import com.cdp.codpattern.app.zombies.map.object.ZombiesPowerSwitchData;
+import com.cdp.codpattern.common.block.CodPatternBlockRegister;
 import com.cdp.codpattern.common.block.ZombiesPowerSwitchBlock;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
@@ -31,10 +32,12 @@ public final class ZombiesPowerSwitchBlockStateService {
         }
         try {
             ServerLevel level = levelResolver.level(powerSwitch.dimension());
-            if (level == null) {
-                return false;
-            }
-            return ZombiesPowerSwitchBlock.setPowered(level, powerSwitch.pos(), powered);
+            if (level == null || !level.getServer().isSameThread()) return false;
+            var expected = new ZombiesPurchasableBlockService.Placement("power_switch", powerSwitch.objectId(),
+                    powerSwitch.dimension(), powerSwitch.pos(), CodPatternBlockRegister.ZOMBIES_POWER_SWITCH.get(),
+                    powerSwitch.facing());
+            return ZombiesPurchasableBlockService.matches(level, expected)
+                    && ZombiesPowerSwitchBlock.setPowered(level, powerSwitch.pos(), powered);
         } catch (RuntimeException ignored) {
             return false;
         }

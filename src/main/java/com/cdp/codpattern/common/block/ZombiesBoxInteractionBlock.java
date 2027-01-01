@@ -2,8 +2,10 @@ package com.cdp.codpattern.common.block;
 
 import com.cdp.codpattern.app.match.model.ModeObjectInteractionContext;
 import com.cdp.codpattern.compat.fpsmatch.FpsMatchGatewayProvider;
+import com.cdp.codpattern.app.match.deployment.DeploymentFacilities;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -26,6 +28,12 @@ public final class ZombiesBoxInteractionBlock extends Block {
     public ZombiesBoxInteractionBlock(Properties properties) {
         super(properties);
         registerDefaultState(stateDefinition.any().setValue(FACING, Direction.NORTH));
+    }
+
+    @Override
+    public void onRemove(BlockState state, Level level, BlockPos pos, BlockState next, boolean moving) {
+        if (level instanceof ServerLevel server) DeploymentFacilities.onRemoved(server, pos, state, next);
+        super.onRemove(state, level, pos, next, moving);
     }
 
     @Override

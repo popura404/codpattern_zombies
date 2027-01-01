@@ -1,44 +1,30 @@
 package com.cdp.codpattern.app.zombies.deploy;
 
 import com.cdp.codpattern.CodPatternConstants;
-import com.cdp.codpattern.app.match.BuiltInGameModes;
-import com.cdp.codpattern.app.zombies.bootstrap.ZombiesItemRegister;
+import com.cdp.codpattern.app.match.deployment.ToolSource;
+import com.cdp.codpattern.app.match.deployment.api.DeploymentData.Element;
+import com.cdp.codpattern.app.match.deployment.api.DeploymentDelta.Edit;
+import com.cdp.codpattern.app.match.deployment.api.DeploymentView;
+import com.cdp.codpattern.compat.fpsmatch.map.zombies.ZombiesWorkbench;
 import com.cdp.codpattern.app.zombies.map.ZombiesMapObjects;
-import com.cdp.codpattern.app.zombies.map.object.ZombiesAmmoBoxData;
-import com.cdp.codpattern.app.zombies.map.object.ZombiesArmorStationData;
-import com.cdp.codpattern.app.zombies.map.object.ZombiesMysteryBoxData;
-import com.cdp.codpattern.app.zombies.map.object.ZombiesSodaMachineData;
-import com.cdp.codpattern.app.zombies.map.object.ZombiesUltimateMachineData;
-import com.cdp.codpattern.app.zombies.map.object.ZombiesWeaponWallData;
 import com.cdp.codpattern.app.zombies.service.ZombiesPurchasableBlockService;
 import com.cdp.codpattern.common.block.CodPatternBlockRegister;
-import com.cdp.codpattern.compat.fpsmatch.map.zombies.ZombiesMap;
-import com.phasetranscrystal.fpsmatch.common.item.zombies.ZombiesDeployTool;
-import com.phasetranscrystal.fpsmatch.core.FPSMCore;
+import com.cdp.codpattern.common.block.ZombiesBoxInteractionBlock;
+import com.mojang.serialization.JsonOps;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.common.util.FakePlayerFactory;
-import net.minecraftforge.event.level.BlockEvent;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
-
-import java.util.HashMap;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
+import java.nio.file.Files;
+import java.util.*;
+import static com.cdp.codpattern.app.match.deployment.api.DeploymentDescriptor.Action.*;
+import static com.cdp.codpattern.compat.fpsmatch.map.zombies.ZombiesWorkbench.*;
 
 @GameTestHolder(CodPatternConstants.MOD_ID)
 @PrefixGameTestTemplate(false)
@@ -77,185 +63,185 @@ public final class ZombiesPurchasableBlockGameTests {
         }
     }
 
-    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 40, required = true)
-    public static void synchronizationPlacesAllBoxesAndRollbackRestoresWorld(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        List<BlockPos> positions = positions(helper, 3, 6);
-        Map<BlockPos, BlockState> original = prepare(level, positions);
-        BlockPos secondWallPos = helper.absolutePos(new BlockPos(0, 23, 0));
-        original.putAll(prepare(level, List.of(secondWallPos)));
-        try {
-            level.setBlock(positions.get(1), Blocks.GRASS.defaultBlockState(), Block.UPDATE_ALL);
-            level.setBlock(positions.get(2), boxes().get(2).defaultBlockState(), Block.UPDATE_ALL);
-            Map<BlockPos, BlockState> before = snapshot(level, positions);
-            before.put(secondWallPos, level.getBlockState(secondWallPos));
-            ZombiesMapObjects base = objects(level, positions);
-            var walls = new ArrayList<>(base.weaponWalls());
-            walls.add(new ZombiesWeaponWallData("second-wall", level.dimension(), secondWallPos, Optional.empty()));
-            ZombiesMapObjects objects = new ZombiesMapObjects(base.initialSpawns(), base.zombieSpawns(), base.barriers(),
-                    walls, base.ammoBoxes(), base.armorStations(), base.powerSwitch(), base.sodaMachines(),
-                    base.ultimateMachines(), base.mysteryBoxes(), base.windows());
-            var changes = ZombiesPurchasableBlockService.synchronize(ZombiesMapObjects.EMPTY, objects,
-                    level.getServer()::getLevel);
-            assertBoxes(level, positions);
-            check(level.getBlockState(secondWallPos).is(boxes().get(0)), "multiple boxes of the same type must be placed");
+    private static final List<String> TYPES = List.of("weaponWalls","ammoBoxes","armorStations",
+            "sodaMachines","ultimateMachines","mysteryBoxes");
 
-            var repeated = ZombiesPurchasableBlockService.synchronize(objects, objects, level.getServer()::getLevel);
-            repeated.rollback();
-            assertBoxes(level, positions);
-            changes.rollback();
-            assertStates(level, before, "rollback must restore air, replaceable grass, and existing matching blocks");
-            changes.rollback();
-            assertStates(level, before, "repeated rollback must have no further effect");
-            helper.succeed();
-        } finally {
-            restore(level, original);
+    private static DeploymentView create(ZombiesWorkbench editor, BlockPos p) {
+        String name = "blocks-" + UUID.randomUUID().toString().substring(0,8);
+        var room = editor.create(name,p.offset(-2,-2,-2),p.offset(3,48,3));
+        return editor.client.read(room);
+    }
+
+    private static List<Edit> place(ZombiesWorkbench editor, List<BlockPos> positions) {
+        var result = new ArrayList<Edit>();
+        for (int i=0;i<positions.size();i++)
+            result.add(editor.place(element(TYPES.get(i%TYPES.size()),"box-"+i,positions.get(i))));
+        return result;
+    }
+
+    private static void remove(GameTestHelper helper, DeploymentView view) {
+        try (var cleanup = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+            var empty = cleanup.save(cleanup.client.read(view.room()),view.elements().stream().map(item -> edit(DELETE,item)).toList());
+            check(empty.elements().isEmpty(),"owned removal");
         }
     }
 
-    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 40, required = true)
-    public static void missingBoxesAreRepairedWithoutOverwritingMapBlocks(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        List<BlockPos> positions = positions(helper, 3, 6);
-        Map<BlockPos, BlockState> original = prepare(level, positions);
-        try {
-            ZombiesMapObjects objects = objects(level, positions);
-            ZombiesPurchasableBlockService.synchronize(ZombiesMapObjects.EMPTY, objects, level.getServer()::getLevel);
-            for (BlockPos pos : positions) {
-                level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 240, required = true)
+    public static void synchronizationPlacesAllBoxesAndRollbackRestoresWorld(GameTestHelper helper) throws Exception {
+        var level = helper.getLevel();
+        var positions = positions(helper,6,7);
+        var original = prepare(level,positions);
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.MAIN_HAND)) {
+            var view = create(editor,positions.get(0));
+            var edits = place(editor,positions);
+            var file = file(level,view.room());
+            var definition = Files.readString(file);
+            for (var state : List.of(Blocks.GRASS.defaultBlockState(),boxes().get(2).defaultBlockState())) {
+                var p = positions.get(2);
+                level.setBlock(p,state,Block.UPDATE_ALL);
+                var before = snapshot(level,positions);
+                var denied = editor.submit(delta(view,edits));
+                check(!denied.success() && Files.readString(file).equals(definition),"unowned non-air cell "+state);
+                assertStates(level,before,"atomic rejection restores air, replaceable grass and existing matching blocks");
+                level.setBlock(p,Blocks.AIR.defaultBlockState(),Block.UPDATE_ALL);
             }
-            level.setBlock(positions.get(1), Blocks.GRASS.defaultBlockState(), Block.UPDATE_ALL);
-            level.setBlock(positions.get(4), Blocks.STONE.defaultBlockState(), Block.UPDATE_ALL);
-            ZombiesPurchasableBlockService.ensureMissingObjects(objects, level.getServer()::getLevel);
-            for (int index = 0; index < positions.size(); index++) {
-                Block expected = index == 4 ? Blocks.STONE : boxes().get(index);
-                check(level.getBlockState(positions.get(index)).is(expected),
-                        "repair must restore missing boxes while preserving the solid conflict at index " + index);
+            var placed = editor.save(view,edits);
+            assertBoxes(level,positions.subList(0,6));
+            check(level.getBlockState(positions.get(6)).is(boxes().get(0)),"a second wall can coexist");
+            remove(helper,placed);
+            check(positions.stream().allMatch(level::isEmptyBlock),"all seven return to air");
+            try (var stale = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+                var repeated = stale.submit(delta(placed,placed.elements().stream().map(e -> edit(DELETE,e)).toList()));
+                check(!repeated.success() && positions.stream().allMatch(level::isEmptyBlock),"repeated removal changes nothing");
             }
-            level.setBlock(positions.get(4), Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
-            ZombiesPurchasableBlockService.ensureMissingObjects(objects, level.getServer()::getLevel);
-            assertBoxes(level, positions);
-            helper.succeed();
-        } finally {
-            restore(level, original);
-        }
+        } finally { restore(level,original); }
+        helper.succeed();
     }
 
-    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 40, required = true)
-    public static void conflictingMoveKeepsAllPreviousObjectsAndDestinationBlocks(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        List<BlockPos> oldPositions = positions(helper, 3, 6);
-        List<BlockPos> newPositions = positions(helper, 23, 6);
-        Map<BlockPos, BlockState> original = prepare(level, oldPositions);
-        original.putAll(prepare(level, newPositions));
-        try {
-            ZombiesMapObjects previous = objects(level, oldPositions);
-            ZombiesPurchasableBlockService.synchronize(ZombiesMapObjects.EMPTY, previous, level.getServer()::getLevel);
-            level.setBlock(newPositions.get(1), Blocks.GRASS.defaultBlockState(), Block.UPDATE_ALL);
-            level.setBlock(newPositions.get(5), Blocks.STONE.defaultBlockState(), Block.UPDATE_ALL);
-            Map<BlockPos, BlockState> before = snapshot(level, oldPositions);
-            before.putAll(snapshot(level, newPositions));
-            boolean rejected = false;
-            try {
-                ZombiesPurchasableBlockService.synchronize(previous, objects(level, newPositions), level.getServer()::getLevel);
-            } catch (IllegalStateException expected) {
-                rejected = true;
+    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 240, required = true)
+    public static void missingBoxesAreRepairedWithoutOverwritingMapBlocks(GameTestHelper helper) throws Exception {
+        var level = helper.getLevel();
+        var positions = positions(helper,6,6);
+        var original = prepare(level,positions);
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+            var view = create(editor,positions.get(0));
+            var placed = editor.save(view,place(editor,positions));
+            for (var pos : positions) level.setBlock(pos,Blocks.AIR.defaultBlockState(),Block.UPDATE_ALL);
+            level.setBlock(positions.get(1),Blocks.GRASS.defaultBlockState(),Block.UPDATE_ALL);
+            level.setBlock(positions.get(4),Blocks.STONE.defaultBlockState(),Block.UPDATE_ALL);
+            var damaged = snapshot(level,positions);
+            var repair = placed.elements().stream().map(e -> edit(REPAIR,e)).toList();
+            var result = editor.submit(delta(placed,repair));
+            check(!result.success(),"stone conflict must stop repairs");
+            assertStates(level,damaged,"no partial repair, no overwritten solid or replaceable block");
+            level.setBlock(positions.get(4),Blocks.AIR.defaultBlockState(),Block.UPDATE_ALL);
+            check(!editor.submit(delta(placed,repair)).success(),"grass is not owned air");
+            level.setBlock(positions.get(1),Blocks.AIR.defaultBlockState(),Block.UPDATE_ALL);
+            try (var next = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+                var repaired = next.save(next.client.read(placed.room()),repair);
+                assertBoxes(level,positions);
+                remove(helper,repaired);
             }
-            check(rejected, "moving six objects into a solid conflict must fail");
-            assertStates(level, before, "a failed multi-object move must preserve every old and destination state");
-            helper.succeed();
-        } finally {
-            restore(level, original);
-        }
+        } finally { restore(level,original); }
+        helper.succeed();
     }
 
-    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 40, required = true)
-    public static void neighborConflictRollsBackEveryAlreadyPlacedBox(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        List<BlockPos> positions = positions(helper, 3, 6);
-        Map<BlockPos, BlockState> original = prepare(level, positions);
-        AtomicBoolean changedTarget = new AtomicBoolean();
-        Consumer<BlockEvent.NeighborNotifyEvent> conflict = event -> {
-            if (event.getLevel() == level && event.getPos().equals(positions.get(1))
-                    && event.getState().is(boxes().get(1)) && changedTarget.compareAndSet(false, true)) {
-                level.setBlock(positions.get(2), Blocks.STONE.defaultBlockState(), Block.UPDATE_ALL);
+    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 240, required = true)
+    public static void conflictingMoveKeepsAllPreviousObjectsAndDestinationBlocks(GameTestHelper helper) throws Exception {
+        var level = helper.getLevel();
+        var old = positions(helper,6,6);
+        var next = positions(helper,27,6);
+        var original = prepare(level,old);
+        original.putAll(prepare(level,next));
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.OFF_HAND)) {
+            var view = create(editor,old.get(0));
+            var before = editor.save(view,place(editor,old));
+            var edits = new ArrayList<Edit>();
+            for (var item : before.elements()) {
+                var pos = next.get(Integer.parseInt(item.id().substring(4)));
+                edits.add(editor.place(item,anchored(anchored(item,"pos",pos),"interactionPos",pos)));
             }
-        };
-        MinecraftForge.EVENT_BUS.addListener(conflict);
-        try {
-            level.setBlock(positions.get(1), Blocks.GRASS.defaultBlockState(), Block.UPDATE_ALL);
-            Map<BlockPos, BlockState> before = snapshot(level, positions);
-            boolean rejected = false;
-            try {
-                ZombiesPurchasableBlockService.synchronize(ZombiesMapObjects.EMPTY, objects(level, positions),
-                        level.getServer()::getLevel);
-            } catch (IllegalStateException expected) {
-                rejected = true;
+            level.setBlock(next.get(1),Blocks.GRASS.defaultBlockState(),Block.UPDATE_ALL);
+            level.setBlock(next.get(5),Blocks.STONE.defaultBlockState(),Block.UPDATE_ALL);
+            var states = snapshot(level,old);
+            states.putAll(snapshot(level,next));
+            var saved = Files.readString(file(level,before.room()));
+            check(!editor.submit(delta(before,edits)).success(),"one solid conflict aborts the entire move");
+            assertStates(level,states,"every source and destination must retain its state");
+            check(Files.readString(file(level,before.room())).equals(saved),"failed move must not publish");
+            level.setBlock(next.get(1),Blocks.AIR.defaultBlockState(),Block.UPDATE_ALL);
+            level.setBlock(next.get(5),Blocks.AIR.defaultBlockState(),Block.UPDATE_ALL);
+            try (var finalEditor = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+                var moved = finalEditor.save(finalEditor.client.read(before.room()),edits);
+                check(old.stream().allMatch(level::isEmptyBlock),"successful move releases original cells");
+                assertBoxes(level,next);
+                remove(helper,moved);
             }
-            check(changedTarget.get(), "fixture must create a conflict after both the wall and ammo box were placed");
-            check(rejected, "a target changed by neighbor updates must abort placement");
-            before.put(positions.get(2), Blocks.STONE.defaultBlockState());
-            assertStates(level, before, "failure must undo every prior placement and preserve the external solid conflict");
-            helper.succeed();
-        } finally {
-            MinecraftForge.EVENT_BUS.unregister(conflict);
-            restore(level, original);
-        }
+        } finally { restore(level,original); }
+        helper.succeed();
     }
 
-    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 100, required = true)
-    public static void draftSaveCreatesDeletesAndRepairsThreeBoxKinds(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        List<BlockPos> positions = positions(helper, 3, 3);
-        Map<BlockPos, BlockState> original = prepare(level, positions);
-        var service = ZombiesDeployToolService.instance();
-        var player = FakePlayerFactory.getMinecraft(level);
-        var stack = new ItemStack(ZombiesItemRegister.ZOMBIES_DEPLOY_TOOL.get());
-        var core = FPSMCore.getInstance();
-        String name = "box-deploy-" + UUID.randomUUID().toString().substring(0, 8);
-        ZombiesMap map = null;
-        try {
-            BlockPos origin = positions.get(0);
-            var registration = service.createMap(player, stack, ZombiesDeployDraft.empty().withMapDraft(name,
-                    origin.offset(-2, -2, -2), origin.offset(2, 12, 2)));
-            check(registration.success(), "create fixture map: " + registration.code());
-            map = (ZombiesMap) core.getMapByTypeWithName(BuiltInGameModes.ZOMBIES, name).orElseThrow();
-            List<String> types = List.of(ZombiesDeployFieldSchema.WEAPON_WALL,
-                    ZombiesDeployFieldSchema.AMMO_BOX, ZombiesDeployFieldSchema.ARMOR_STATION);
-            for (int index = 0; index < types.size(); index++) {
-                var added = service.addObject(player, stack, draft(name, types.get(index), -1, level, positions.get(index)));
-                check(added.success(), "stage " + types.get(index) + ": " + added.code());
-            }
-            check(service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack)).success(), "save creates all three box blocks");
-            assertBoxes(level, positions);
-            check(map.objects().weaponWalls().size() == 1 && map.objects().ammoBoxes().size() == 1
-                    && map.objects().armorStations().size() == 1, "save retains all three definitions");
+    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 240, required = true)
+    public static void neighborConflictRollsBackEveryAlreadyPlacedBox(GameTestHelper helper) throws Exception {
+        var level = helper.getLevel();
+        var positions = positions(helper,6,6);
+        var original = prepare(level,positions);
+        var adjacent = positions.get(2).east();
+        original.put(adjacent,level.getBlockState(adjacent));
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.MAIN_HAND)) {
+            var view = create(editor,positions.get(0));
+            var changes = place(editor,positions);
+            var file = file(level,view.room());
+            var saved = Files.readString(file);
+            // The host suppresses neighbor updates. Introduce a live signal after enqueue but before application.
+            var op = UUID.randomUUID();
+            long seq = editor.client.submit("save",op,com.cdp.codpattern.network.map.DeploymentDeltaWire.encode(delta(view,changes)));
+            check(editor.client.receipt(op,seq).error().equals("queued"),"placement queued");
+            level.setBlock(adjacent,Blocks.REDSTONE_BLOCK.defaultBlockState(),Block.UPDATE_ALL);
+            var before = snapshot(level,positions);
+            editor.client.flush();
+            var result = editor.client.receipt(op,seq);
+            check(!result.success() && level.getBlockState(adjacent).is(Blocks.REDSTONE_BLOCK),"late neighbor conflict "+result);
+            check(Files.readString(file).equals(saved),"neighbor rejection preserves map");
+            assertStates(level,before,"no prior box may survive an aborted publication");
+            level.setBlock(adjacent,Blocks.AIR.defaultBlockState(),Block.UPDATE_ALL);
+            var published = editor.save(view,changes);
+            assertBoxes(level,positions);
+            remove(helper,published);
+        } finally { restore(level,original); }
+        helper.succeed();
+    }
 
-            for (BlockPos pos : positions) {
-                level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+    @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 240, required = true)
+    public static void draftSaveCreatesDeletesAndRepairsThreeBoxKinds(GameTestHelper helper) throws Exception {
+        var level = helper.getLevel();
+        var positions = positions(helper,6,3);
+        var original = prepare(level,positions);
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.MAIN_HAND)) {
+            var view = create(editor,positions.get(0));
+            var placed = editor.save(view,place(editor,positions));
+            assertBoxes(level,positions);
+            var objects = map(view.room()).objects();
+            check(objects.weaponWalls().size()==1 && objects.ammoBoxes().size()==1 && objects.armorStations().size()==1,
+                    "all three native definitions");
+            for (var p : positions) level.setBlock(p,Blocks.AIR.defaultBlockState(),Block.UPDATE_ALL);
+            editor.submit(delta(placed,List.of()));
+            check(positions.stream().allMatch(level::isEmptyBlock),"ordinary save must not recreate missing blocks");
+            try (var rival = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+                var other = create(rival,positions.get(0));
+                check(!rival.submit(delta(other,place(rival,positions))).success(),"absent owned cells cannot be stolen by another map");
+                check(positions.stream().allMatch(level::isEmptyBlock),"ownership conflict writes nothing");
             }
-            check(service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack)).success(),
-                    "saving an unchanged draft must repair missing world blocks");
-            assertBoxes(level, positions);
-
-            for (int index = 0; index < types.size(); index++) {
-                var deleted = service.deleteObject(player, stack, draft(name, types.get(index), 0, level, positions.get(index)));
-                check(deleted.success(), "stage deletion of " + types.get(index) + ": " + deleted.code());
+            try (var repair = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+                var repaired = repair.save(repair.client.read(placed.room()),placed.elements().stream().map(e -> edit(REPAIR,e)).toList());
+                assertBoxes(level,positions);
+                remove(helper,repaired);
+                check(map(view.room()).objects().equals(ZombiesMapObjects.EMPTY) && reload(level,view.room()).equals(ZombiesMapObjects.EMPTY),
+                        "deletion removes every native definition");
+                check(positions.stream().allMatch(level::isEmptyBlock),"deleted cells return to air");
             }
-            check(service.saveDraft(player, stack, ZombiesDeployTool.getDraft(stack)).success(), "save removes all three box blocks");
-            check(map.objects().weaponWalls().isEmpty() && map.objects().ammoBoxes().isEmpty()
-                    && map.objects().armorStations().isEmpty(), "save removes all three definitions");
-            for (BlockPos pos : positions) {
-                check(level.getBlockState(pos).isAir(), "deleted box must not remain in the world at " + pos);
-            }
-            helper.succeed();
-        } finally {
-            service.discardDraft(player, stack, ZombiesDeployTool.getDraft(stack));
-            if (map != null) {
-                core.unregisterMap(map);
-            }
-            restore(level, original);
-        }
+        } finally { restore(level,original); }
+        helper.succeed();
     }
 
     private static List<Block> boxes() {
@@ -270,40 +256,10 @@ public final class ZombiesPurchasableBlockGameTests {
                 .mapToObj(index -> helper.absolutePos(new BlockPos(0, firstY + index * 3, 0))).toList();
     }
 
-    private static ZombiesMapObjects objects(ServerLevel level, List<BlockPos> positions) {
-        var dimension = level.dimension();
-        return new ZombiesMapObjects(List.of(), List.of(), List.of(),
-                List.of(new ZombiesWeaponWallData("wall", dimension, positions.get(0), Optional.empty())),
-                List.of(new ZombiesAmmoBoxData("ammo", Map.of("1", 100), dimension, positions.get(1), Optional.empty())),
-                List.of(new ZombiesArmorStationData("armor", 1, 100, 0.75D, dimension, positions.get(2), Optional.empty())),
-                Optional.empty(),
-                List.of(new ZombiesSodaMachineData("soda", "juggernog", 100, false, dimension, positions.get(3), Optional.empty())),
-                List.of(new ZombiesUltimateMachineData("ultimate", 1, Map.of(), false, dimension, positions.get(4), Optional.empty())),
-                List.of(new ZombiesMysteryBoxData("mystery", 100, List.of(), dimension, positions.get(5), Optional.empty())),
-                List.of());
-    }
-
-    private static ZombiesDeployDraft draft(String name, String type, int selectedIndex, ServerLevel level, BlockPos pos) {
-        var fields = new HashMap<>(ZombiesDeployFieldSchema.defaultFields(type));
-        fields.put("objectId", "test-" + type);
-        fields.put("dimension", level.dimension().location().toString());
-        fields.put("posX", Integer.toString(pos.getX()));
-        fields.put("posY", Integer.toString(pos.getY()));
-        fields.put("posZ", Integer.toString(pos.getZ()));
-        fields.put("interactionX", Integer.toString(pos.getX()));
-        fields.put("interactionY", Integer.toString(pos.getY()));
-        fields.put("interactionZ", Integer.toString(pos.getZ()));
-        return new ZombiesDeployDraft(name, type, selectedIndex, ZombiesDeployFieldSchema.PROFILE_MVP3, fields);
-    }
-
     private static Map<BlockPos, BlockState> prepare(ServerLevel level, List<BlockPos> positions) {
         Map<BlockPos, BlockState> original = new LinkedHashMap<>();
-        for (BlockPos pos : positions) {
-            original.put(pos.below(), level.getBlockState(pos.below()));
-            original.put(pos, level.getBlockState(pos));
-            level.setBlock(pos.below(), Blocks.DIRT.defaultBlockState(), Block.UPDATE_ALL);
-            level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
-        }
+        for (BlockPos pos : positions)
+            ZombiesWorkbench.prepareEmpty(level,original,pos,Blocks.DIRT.defaultBlockState());
         return original;
     }
 

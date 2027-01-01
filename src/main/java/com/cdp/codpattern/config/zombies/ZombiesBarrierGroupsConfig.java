@@ -47,6 +47,18 @@ public final class ZombiesBarrierGroupsConfig {
     public boolean templateCreated() { return templateCreated; }
     public String sourcePath() { return path == null ? FILE_NAME : path.toString(); }
 
+    /** Read-only lookup for catalog, preview and deployment. Only gameplay initialization creates templates. */
+    public static ZombiesBarrierGroupsConfig inspect(Path path) {
+        Path resolved = path.toAbsolutePath().normalize();
+        try {
+            StorageFiles.checkPath(resolved);
+            if (Files.notExists(resolved)) return new ZombiesBarrierGroupsConfig(resolved, Map.of(), List.of(), false);
+            return parse(Files.readString(resolved), resolved);
+        } catch (IOException | RuntimeException error) {
+            return invalid(resolved, error);
+        }
+    }
+
     public static ZombiesBarrierGroupsConfig load(Path path) {
         Path resolved = path.toAbsolutePath().normalize();
         try {

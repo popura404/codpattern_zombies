@@ -297,7 +297,7 @@ public final class ZombiesWaveRuntimeStaticContractCompatTest {
                 "public static Set<UUID> activeZombieEntityIds()",
                 "client zombies state must parse active zombie entity ids");
         requireContains(zombiesMarkerRenderer,
-                "CombatMarkerWorldRenderer.renderEnemyMarker(",
+                "markers.drawEnemy(",
                 "zombies markers should reuse the shared combat marker renderer");
         requireContains(zombiesMarkerRenderer,
                 "findClientEntity(level, entityId)",

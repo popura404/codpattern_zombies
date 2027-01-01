@@ -1,6 +1,7 @@
 package com.cdp.codpattern.compat.fpsmatch.map.zombies;
 
 import com.cdp.codpattern.app.match.runtime.termination.ForceEndCoordinator;
+import com.cdp.codpattern.app.match.management.EndTeleportService;
 import com.cdp.codpattern.app.match.management.MapManagementService;
 import com.cdp.codpattern.app.match.management.MapMutationService;
 import com.cdp.codpattern.app.match.model.RoomId;
@@ -96,28 +97,23 @@ public final class ZombiesForceEndGameTests {
         var folder = ServerMapStorage.get(server).paths().map("zombies", name);
         helper.assertTrue(core.getMapByTypeWithName("zombies", name).isEmpty() && !Files.exists(folder),
                 "built-in tool cannot create an addon map or its directory");
-        var deploy = new net.minecraft.world.item.ItemStack(com.cdp.codpattern.app.zombies.bootstrap.ZombiesItemRegister.ZOMBIES_DEPLOY_TOOL.get());
-        player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, deploy);
-        try {
-            var draft = com.cdp.codpattern.app.zombies.deploy.ZombiesDeployDraft.empty()
-                    .withMapDraft(name, BlockPos.ZERO, new BlockPos(8, 8, 8));
-            var result = com.cdp.codpattern.app.zombies.deploy.ZombiesDeployToolService.instance().createMap(player, deploy, draft);
-            if (com.cdp.codpattern.app.zombies.ZombiesModeModule.INSTANCE.deploymentTool() == null) {
-                helper.assertTrue(result.success(), "original dedicated deployment creates a map: " + result.code());
-            } else {
-                // Live host creation with two verified hits is covered by ZombiesDeploymentGameTests.
-                helper.assertTrue(!result.success() && !Files.exists(folder),
-                        "candidate dedicated deployment requires observed corners");
-                var setup = com.phasetranscrystal.fpsmatch.common.service.MapCreationService.instance()
-                        .createMap(player, "zombies", name, BlockPos.ZERO, new BlockPos(8, 8, 8));
-                helper.assertTrue(setup.success(), "trusted registration: " + setup.code());
-            }
+        try (var editor = new ZombiesWorkbench(helper, com.cdp.codpattern.app.match.deployment.ToolSource.KEY)) {
+            var a = helper.absolutePos(new BlockPos(0, 4, 0));
+            var b = a.offset(3, 3, 3);
+            var stale = editor.request(name, a, b);
+            editor.level.setBlockAndUpdate(a, Blocks.AIR.defaultBlockState());
+            var failed = editor.send("create", UUID.randomUUID(),
+                    com.cdp.codpattern.network.map.DeploymentCommands.create(stale));
+            helper.assertTrue(!failed.success() && !Files.exists(folder)
+                    && core.getMapByTypeWithName("zombies", name).isEmpty(),
+                    "changed corner must leave no registration or files " + failed);
+            editor.create(name, a, b);
             helper.assertTrue(core.getMapByTypeWithName("zombies", name).isPresent() && Files.isDirectory(folder),
                     "deployment persists the addon map");
             helper.assertTrue(MapManagementService.modes(server).stream().map(row -> row.id()).toList()
                     .containsAll(List.of("teamdeathmatch", "frontline", "zombies")), "management still discovers all three modes");
             helper.assertTrue(MapManagementService.list(server).stream().anyMatch(row -> row.roomId().equals(RoomId.of("zombies", name))),
-                    "management discovers maps created through the addon deployment tool");
+                    "management discovers maps created through the unified workbench");
             helper.succeed();
         } finally {
             core.getMapByTypeWithName("zombies", name).ifPresent(map -> {
@@ -196,5 +192,138 @@ public final class ZombiesForceEndGameTests {
             helper.assertTrue(restored.cellAt(room,level,pos).isEmpty(),"only confirmed removal clears tracking");
             helper.succeed();
         } finally { original.clearRoom(room,dimension->level); }
+    }
+    @GameTest(template = "empty", batch = "zombies_barrier_ownership", timeoutTicks = 200)
+    public static void residueScanAndPlacementLeaveUnownedBarrierIntact(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var room = com.cdp.codpattern.app.match.model.RoomId.of("zombies","unowned-"+UUID.randomUUID());
+        var pos = helper.absolutePos(new BlockPos(0,4,0));
+        var block = com.cdp.codpattern.common.block.CodPatternBlockRegister.ZOMBIES_PLAYER_BARRIER.get();
+        var barrier = new ZombiesBarrierData("unowned",1,0,true,level.dimension(),pos,pos.above(),pos);
+        var service = ZombiesBarrierBlockRuntimeService.instance();
+        level.setBlockAndUpdate(pos,block.defaultBlockState());
+        level.setBlockAndUpdate(pos.above(),Blocks.AIR.defaultBlockState());
+        try {
+            var result = service.scanAndClearRoomResidue(room,List.of(barrier),dim->level);
+            helper.assertTrue(result.removedCells()==0 && level.getBlockState(pos).is(block)
+                    && !service.hasPendingRoom(room),"geometry alone cannot authorize unowned barrier removal");
+            var placed = service.placeActiveBarriers(room,List.of(barrier),ignored->false,dim->level);
+            helper.assertTrue(placed.skippedNonAirCells()==1 && placed.placedCells()==1
+                    && service.cellAt(room,level,pos).isEmpty() && service.cellAt(room,level,pos.above()).isPresent(),
+                    "unowned barrier must not be claimed by placement "+placed);
+            service.clearRoom(room,dim->level);
+            helper.assertTrue(level.getBlockState(pos).is(block) && level.isEmptyBlock(pos.above())
+                    && !service.hasPendingRoom(room),"cleanup must remove only the owned cell");
+        } finally {
+            service.clearRoom(room,dim->level);
+            level.setBlockAndUpdate(pos,Blocks.AIR.defaultBlockState());
+        }
+        helper.succeed();
+    }
+    @GameTest(template = "empty", batch = "zombies_barrier_disk", timeoutTicks = 300)
+    public static void persistedBarrierMustBeGoneBeforeLedgerRelease(GameTestHelper h) {
+        var level = h.getLevel();
+        var room = com.cdp.codpattern.app.match.model.RoomId.of("zombies","durable-"+UUID.randomUUID());
+        var pos = h.absolutePos(new BlockPos(0,4,0));
+        var block = com.cdp.codpattern.common.block.CodPatternBlockRegister.ZOMBIES_PLAYER_BARRIER.get();
+        level.setBlockAndUpdate(pos,Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(pos.above(),Blocks.AIR.defaultBlockState());
+        var wall = new ZombiesBarrierData("on-disk",1,0,true,level.dimension(),pos,pos.above(),pos);
+        var service = ZombiesBarrierBlockRuntimeService.instance();
+        var plan = service.placeActiveBarriers(room,List.of(wall),ignored->false,dim->level);
+        h.assertTrue(plan.placedCells()==2 && service.hasPendingRoom(room),"expected owned wall");
+        level.getChunkSource().save(true);
+        h.assertTrue(stored(level,pos).is(block) && stored(level,pos.above()).is(block),"wall must be on disk before cleanup");
+        service.clearRoom(room,dim->level);
+        h.assertTrue(!service.hasPendingRoom(room) && !new ZombiesBarrierBlockRuntimeService().hasPendingRoom(room)
+                && level.isEmptyBlock(pos) && level.isEmptyBlock(pos.above())
+                && stored(level,pos).isAir() && stored(level,pos.above()).isAir(),
+                "ledger released while persisted barrier remains at "+pos+" "+stored(level,pos));
+        System.out.println("PASS ZOMBIES_BARRIER_DURABLE before=barrier release=air "+room);
+        h.succeed();
+    }
+
+    @GameTest(template = "empty", batch = "zombies_barrier_retry", timeoutTicks = 300)
+    public static void delayedBarrierSaveKeepsLedgerUntilRetry(GameTestHelper h) throws Exception {
+        var level = h.getLevel();
+        var server = level.getServer();
+        var pos = h.absolutePos(new BlockPos(0,4,0));
+        var source = new ZombiesMap(level,"retry-"+UUID.randomUUID().toString().substring(0,8),
+                new AreaData(pos.offset(-2,-2,-2),pos.offset(3,4,3)));
+        var room = source.roomId();
+        EndTeleportService.registerAndSaveNew(server,source);
+        var sourceFile = ZombiesWorkbench.file(level,room);
+        var document = Files.readString(sourceFile);
+        var revision = MapManagementService.revision(server,room);
+        var block = com.cdp.codpattern.common.block.CodPatternBlockRegister.ZOMBIES_PLAYER_BARRIER.get();
+        level.setBlockAndUpdate(pos,Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(pos.above(),Blocks.AIR.defaultBlockState());
+        var wall = new ZombiesBarrierData("retry",1,0,true,level.dimension(),pos,pos.above(),pos);
+        var service = ZombiesBarrierBlockRuntimeService.instance();
+        var plan = service.placeActiveBarriers(room,List.of(wall),ignored->false,dim->level);
+        h.assertTrue(plan.placedCells()==2 && service.hasPendingRoom(room) && service.isActiveCell(level,pos)
+                        && service.isActiveCell(level,pos.above()),"expected a tracked temporary wall");
+        level.getChunkSource().save(true);
+        h.assertTrue(stored(level,pos).is(block) && stored(level,pos.above()).is(block),"persist both markers");
+        var chunk = level.getChunkAt(pos);
+        level.setBlockAndUpdate(pos,Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(pos.above(),Blocks.STONE.defaultBlockState());
+        // Model a delayed chunk write after the in-memory removal. A foreign replacement is not ours to change.
+        chunk.setUnsaved(false);
+        try {
+            boolean refused = false;
+            try { service.clearGroup(room,1,dim->level); }
+            catch (IllegalStateException pending) { refused = true; }
+            h.assertTrue(refused && service.hasPendingRoom(room)
+                            && service.cellAt(room,level,pos).isPresent() && service.cellAt(room,level,pos.above()).isPresent()
+                            && new ZombiesBarrierBlockRuntimeService().hasPendingRoom(room)
+                            && stored(level,pos).is(block) && stored(level,pos.above()).is(block)
+                            && level.isEmptyBlock(pos) && level.getBlockState(pos.above()).is(Blocks.STONE)
+                            && !service.isActiveCell(level,pos) && !service.isActiveCell(level,pos.above())
+                            && chunk.isUnsaved(),"retain both pending cells for retry without treating air or stone as a live wall");
+            try (var editor = new ZombiesWorkbench(h,com.cdp.codpattern.app.match.deployment.ToolSource.KEY)) {
+                var blocked = editor.client.read(room);
+                var rename = MapMutationService.rename(server,room,revision,room.mapName()+"-moved");
+                var delete = MapMutationService.delete(server,room,revision);
+                h.assertTrue(blocked.blocked().equals("recovery_pending")
+                                && rename.outcome()==MapMutationService.Outcome.IN_USE && delete.outcome()==MapMutationService.Outcome.IN_USE
+                                && Files.readString(sourceFile).equals(document) && ZombiesWorkbench.map(room)==source,
+                        "pending removal must guard edits, rename and delete "+blocked.blocked()+" "+rename+" "+delete);
+            }
+            service.clearObject(room,"retry",dim->level);
+            h.assertTrue(!service.hasPendingRoom(room) && !new ZombiesBarrierBlockRuntimeService().hasPendingRoom(room)
+                            && stored(level,pos).isAir() && stored(level,pos.above()).is(Blocks.STONE)
+                            && level.getBlockState(pos.above()).is(Blocks.STONE),
+                    "retry must flush the correct images before releasing the room");
+            var deletion = MapMutationService.delete(server,room,MapManagementService.revision(server,room));
+            h.assertTrue(deletion.outcome()==MapMutationService.Outcome.DELETED && !Files.exists(sourceFile)
+                            && stored(level,pos).isAir() && stored(level,pos.above()).is(Blocks.STONE),
+                    "only a confirmed cleanup permits deletion "+deletion);
+            System.out.println("PASS ZOMBIES_BARRIER_RETRY ledger=retained disk=barrier pending=edit+rename+delete retry=air+stone deleted "+room);
+        } finally {
+            chunk.setUnsaved(true);
+            service.clearRoom(room,dim->level);
+            level.setBlockAndUpdate(pos.above(),Blocks.AIR.defaultBlockState());
+        }
+        h.succeed();
+    }
+
+    private static net.minecraft.world.level.block.state.BlockState stored(
+            net.minecraft.server.level.ServerLevel level, BlockPos pos) {
+        var storage = level.getChunkSource().chunkMap;
+        storage.flushWorker();
+        var tag = storage.read(new net.minecraft.world.level.ChunkPos(pos)).join().orElseThrow();
+        for (var sectionTag : tag.getList("sections",net.minecraft.nbt.Tag.TAG_COMPOUND)) {
+            var section = (net.minecraft.nbt.CompoundTag)sectionTag;
+            if (section.getByte("Y")!=(pos.getY()>>4) || !section.contains("block_states")) continue;
+            var states = net.minecraft.world.level.chunk.PalettedContainer.codecRW(
+                    net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY,
+                    net.minecraft.world.level.block.state.BlockState.CODEC,
+                    net.minecraft.world.level.chunk.PalettedContainer.Strategy.SECTION_STATES,
+                    Blocks.AIR.defaultBlockState()).parse(net.minecraft.nbt.NbtOps.INSTANCE,
+                    section.getCompound("block_states")).result().orElseThrow();
+            return states.get(pos.getX()&15,pos.getY()&15,pos.getZ()&15);
+        }
+        return Blocks.AIR.defaultBlockState();
     }
 }

@@ -14,7 +14,7 @@ public final class ZombiesMvp2CompatTestSuite {
                     "com.cdp.codpattern.app.zombies.deploy.ZombiesDeployIssueRoutingCompatTest",
                     true),
             new ZombiesCompatSuiteRunner.TestEntry("MVP2 deploy issue target service compat",
-                    "com.cdp.codpattern.app.zombies.deploy.ZombiesDeployToolServiceIssueTargetCompatTest",
+                    "com.cdp.codpattern.app.zombies.deploy.ZombiesDeploymentValidationCompatTest",
                     true),
             new ZombiesCompatSuiteRunner.TestEntry("MVP2 purchase state services compat",
                     "com.cdp.codpattern.app.zombies.service.ZombiesPurchaseStateServicesCompatTest",

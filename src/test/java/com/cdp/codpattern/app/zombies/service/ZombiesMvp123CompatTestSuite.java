@@ -42,8 +42,8 @@ public final class ZombiesMvp123CompatTestSuite {
             new ZombiesCompatSuiteRunner.TestEntry("MVP2 deploy issue routing packet compat",
                     "com.cdp.codpattern.app.zombies.deploy.ZombiesDeployIssueRoutingCompatTest",
                     true),
-            new ZombiesCompatSuiteRunner.TestEntry("MVP2 deploy issue target service compat",
-                    "com.cdp.codpattern.app.zombies.deploy.ZombiesDeployToolServiceIssueTargetCompatTest",
+            new ZombiesCompatSuiteRunner.TestEntry("MVP2 deployment validator and native occupancy",
+                    "com.cdp.codpattern.app.zombies.deploy.ZombiesDeploymentValidationCompatTest",
                     true),
             new ZombiesCompatSuiteRunner.TestEntry("Zombies deploy draft session and close response compat",
                     "com.cdp.codpattern.app.zombies.deploy.ZombiesDeployDraftSessionCompatTest",
@@ -200,15 +200,15 @@ public final class ZombiesMvp123CompatTestSuite {
             new CoverageItem(
                     "MVP2",
                     "deep object/deploy coverage",
-                    "barrier group clear isolation, deploy save rollback, and weapon-wall LIST edit round trips preserve object consistency"),
+                    "barrier group clear isolation, native weapon-wall edits, unknown metadata preservation and rejection of invalid moves"),
             new CoverageItem(
                     "MVP2",
                     "deploy issue routing packet compat",
-                    "structured issue target snapshot payload and JUMP_TO_ISSUE_TARGET packet round trip stay backward compatible with legacy jump flow"),
+                    "V2 problem payloads preserve the element, field, arguments, severity and map-level fallback through bounded round trips"),
             new CoverageItem(
                     "MVP2",
-                    "deploy issue target service fallback compat",
-                    "invalid structured target step/type falls back to legacy resolver and structured index clamps to existing object bounds"),
+                    "deployment validation and issue targets",
+                    "native conflicts identify the responsible field, hidden windows remain in bounds and malformed barrier geometry is rejected"),
             new CoverageItem(
                     "MVP2",
                     "object interaction closure",

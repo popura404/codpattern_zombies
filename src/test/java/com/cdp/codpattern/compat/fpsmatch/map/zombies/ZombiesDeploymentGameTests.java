@@ -2,7 +2,10 @@ package com.cdp.codpattern.compat.fpsmatch.map.zombies;
 
 import com.cdp.codpattern.app.match.ModeModules;
 import com.cdp.codpattern.app.match.deployment.DeploymentFacilities;
-import com.cdp.codpattern.app.match.deployment.DeploymentResult;
+import com.cdp.codpattern.app.match.deployment.ToolSource;
+import com.cdp.codpattern.network.map.DeploymentCommands;
+import com.cdp.codpattern.network.map.DeploymentDeltaWire;
+import static com.cdp.codpattern.compat.fpsmatch.map.zombies.ZombiesWorkbench.*;
 import com.cdp.codpattern.app.match.deployment.api.*;
 import com.cdp.codpattern.app.match.deployment.api.DeploymentData.Element;
 import com.cdp.codpattern.app.match.deployment.api.DeploymentDelta.Edit;
@@ -16,36 +19,25 @@ import com.cdp.codpattern.app.match.persistence.ModeMapMutationProvider;
 import com.cdp.codpattern.app.match.persistence.ModeMapPersistenceRegistry;
 import com.cdp.codpattern.app.match.model.RoomId;
 import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
-import com.cdp.codpattern.app.zombies.bootstrap.ZombiesItemRegister;
-import com.cdp.codpattern.app.zombies.deploy.*;
-import com.phasetranscrystal.fpsmatch.common.item.zombies.ZombiesDeployTool;
-import com.phasetranscrystal.fpsmatch.common.item.tool.ToolInteractionHit;
 import com.cdp.codpattern.compat.fpsmatch.data.zombies.ZombiesMapData.MapData;
 import com.cdp.codpattern.config.storage.ServerMapStorage;
 import com.google.gson.JsonParser;
-import com.mojang.authlib.GameProfile;
 import com.phasetranscrystal.fpsmatch.core.FPSMCore;
 import com.phasetranscrystal.fpsmatch.core.data.AreaData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.*;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraftforge.gametest.*;
 
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicReference;
 
 @GameTestHolder("codpattern_termination")
 @PrefixGameTestTemplate(false)
 public final class ZombiesDeploymentGameTests {
-    private static final ResourceLocation TOOL = ResourceLocation.parse("codpattern_zombies:deploy");
     private static DeploymentProvider provider() { return ModeModules.catalog().deploymentProvider("zombies").orElseThrow(); }
 
     @GameTest(template = "empty", batch = "zombies_deployment")
@@ -140,21 +132,37 @@ public final class ZombiesDeploymentGameTests {
             var errors=validation.validate(prepared,load,DeploymentValidator.Purpose.SAVE);
             long checked=System.nanoTime();
             helper.assertTrue(errors.isEmpty(), "4096 native zombie points");
+            var max = new ArrayList<>(large);
+            while (max.size() < 8192) {
+                int i = max.size();
+                max.add(element("zombieSpawns","high-"+i,new BlockPos(i % 4096,7,8)));
+            }
+            var layout = new DeploymentView(room,"r1",schema.fingerprint(),data.levelName(),
+                    BlockPos.ZERO,new BlockPos(5000,32,20),"",max);
+            var bytes = com.cdp.codpattern.network.map.DeploymentPayload.encode(layout);
+            helper.assertTrue(com.cdp.codpattern.network.map.DeploymentPayload.decode(bytes).equals(layout),
+                    "8192 native elements survive the bounded snapshot wire");
+            var maximum = new DeploymentWriter.Candidate(layout.first(),layout.second(),layout.elements(),
+                    Set.of("zombieSpawns"),Set.of());
+            var written = provider.writer().orElseThrow().prepare(base, maximum);
+            helper.assertTrue(validation.validate(written,maximum,DeploymentValidator.Purpose.SAVE).isEmpty()
+                    && written.persisted().getAsJsonArray("zombieSpawns").size() == 8189,
+                    "8192 elements are neither truncated nor reassigned");
+            var extra = element("zombieSpawns","too-many",new BlockPos(4000,9,9));
+            try {
+                var insert = Edit.put(Action.ADD,schema.layer(extra.layer()),extra,Map.of());
+                com.cdp.codpattern.app.match.deployment.DeploymentBatch.apply(schema,layout,delta(layout,List.of(insert)),
+                        (layer,previous,edit) -> {});
+                throw new AssertionError("8193 visible elements");
+            } catch (com.cdp.codpattern.app.match.deployment.DeploymentBatch.Rejected rejected) {
+                helper.assertTrue(rejected.problem().code().equals("too_large"),"specific element limit");
+            }
+            System.out.println("ZOMBIES_MAX_LAYOUT count=8192 bytes="+bytes.length+" refused=8193");
             System.out.println("ZOMBIES_PROFILE 4096 points writer_ms="+(rendered-start)/1e6+" validator_ms="+(checked-rendered)/1e6);
             helper.succeed();
         } finally {
             map.getMapTeams().retireCreatedScoreboardTeams();
         }
-    }
-
-    private static ServerPlayer admin(GameTestHelper helper) {
-        var level = helper.getLevel();
-        var player = new ServerPlayer(level.getServer(),level,new GameProfile(UUID.randomUUID(),"qa-zombies")) {
-            @Override public boolean hasPermissions(int n) { return n <= 2; }
-        };
-        ZombiesTestPlayers.connect(player);
-        player.setItemInHand(InteractionHand.MAIN_HAND,new ItemStack(ZombiesItemRegister.ZOMBIES_DEPLOY_TOOL.get()));
-        return player;
     }
 
     @GameTest(template = "empty", batch = "zombies_publication", timeoutTicks = 300)
@@ -164,7 +172,7 @@ public final class ZombiesDeploymentGameTests {
 
     @GameTest(template = "empty", batch = "zombies_recovery", timeoutTicks = 300)
     public static void managedFacilityArchiveRecovery(GameTestHelper helper) throws Exception {
-        if ("resume".equals(System.getenv("CDP_ZOMBIES_ARCHIVE_TEST"))) {
+        if ("resume".equals(System.getProperty("codpattern.zombies.archiveStage"))) {
             verifyRestart(helper);
             return;
         }
@@ -175,119 +183,62 @@ public final class ZombiesDeploymentGameTests {
         var level = helper.getLevel();
         var room = RoomId.of("zombies","Z-Publish-" + UUID.randomUUID().toString().substring(0,6));
         // Keep the restart probe outside the empty structure that GameTest clears on each launch.
-        int z = recovery && "stage".equals(System.getenv("CDP_ZOMBIES_ARCHIVE_TEST")) ? 12 : 1;
+        int z = recovery && "stage".equals(System.getProperty("codpattern.zombies.archiveStage")) ? 12 : 1;
         var p = helper.absolutePos(new BlockPos(1,2,z));
         var map = new ZombiesMap(level, room.mapName(), new AreaData(p.offset(-4,-2,-4), p.offset(8,8,8)));
         EndTeleportService.registerAndSaveNew(level.getServer(), map);
-        var editor = admin(helper);
-        var other = admin(helper);
-        editor.moveTo(p.getX() + 3.5, p.getY(), p.getZ() + .5,0,0);
-        level.addNewPlayer(editor);
-        var a = DeploymentAccess.open(editor, TOOL, InteractionHand.MAIN_HAND).orElseThrow();
-        var b = DeploymentAccess.open(other, TOOL, InteractionHand.MAIN_HAND).orElseThrow();
-        var view = DeploymentAccess.read(editor,a,room);
-        helper.assertTrue(view.blocked().isEmpty() && view.equals(DeploymentAccess.read(other,b,room)), "same edit baseline " + view.blocked());
         for (Direction d : Direction.values()) level.setBlockAndUpdate(p.relative(d), Blocks.AIR.defaultBlockState());
         level.setBlockAndUpdate(p, Blocks.AIR.defaultBlockState());
-        var layer = provider().descriptor().layer("weaponWalls");
-        var wall = new Element("wall-test",layer.id(),"global",Map.of("pos",p,"interactionPos",p),0,0,
-                Map.of("facing",List.of("east")));
-        var proofs = new HashMap<String, UUID>();
-        for (String key : layer.anchors().keySet())
-            proofs.put(key, DeploymentAccess.toolPoint(editor,a,room,layer.id(),key,p).proof());
-        var add = new Edit(Action.ADD,Key.of(layer,wall),wall,"",-1,Map.of(),proofs);
-        var batch = new DeploymentDelta(room,view.revision(),view.fingerprint(),null,List.of(add));
-        var op = UUID.randomUUID();
-        var answer = new AtomicReference<DeploymentResult>();
-        var stale = new AtomicReference<DeploymentResult>();
-        var submitted = DeploymentAccess.save(editor,a,op,batch,answer::set);
-        helper.assertTrue("queued".equals(submitted.error()), "queued " + submitted.error());
-        helper.runAfterDelay(8, () -> {
-            var result = answer.get();
-            helper.assertTrue(result != null && result.success(), "published " + result + " " + DeploymentAccess.problems(editor,a,op));
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.MAIN_HAND);
+             var other = new ZombiesWorkbench(helper,ToolSource.OFF_HAND)) {
+            var view = editor.client.read(room);
+            helper.assertTrue(view.blocked().isEmpty() && view.equals(other.client.read(room)), "same edit baseline " + view.blocked());
+            var wall = change(element("weaponWalls","wall-test",p),"facing","east");
+            var batch = delta(view, List.of(editor.place(wall)));
+            var op = UUID.randomUUID();
+            var race = UUID.randomUUID();
+            var bytes = DeploymentDeltaWire.encode(batch);
+            long seq = editor.client.submit("save",op,bytes);
+            long seq2 = other.client.submit("save",race,bytes);
+            helper.assertTrue("queued".equals(editor.client.receipt(op,seq).error())
+                            && "queued".equals(other.client.receipt(race,seq2).error()),"both editors queued");
+            editor.client.flush();
+            var result = editor.client.receipt(op,seq);
+            if (!result.success()) throw new AssertionError("publication " + result + " " + editor.client.problems(op));
             helper.assertTrue(level.getBlockState(p).getValue(BlockStateProperties.HORIZONTAL_FACING)==Direction.EAST,
                     "host placed facility");
-            helper.assertTrue(DeploymentAccess.save(editor,a,op,batch).equals(result),"duplicate receipt");
-            var empty = new DeploymentDelta(room,view.revision(),view.fingerprint(),null,List.of());
-            DeploymentAccess.save(other,b,UUID.randomUUID(),empty,stale::set);
-        });
-        helper.runAfterDelay(18, () -> {
-            try {
-                helper.assertTrue(stale.get()!=null && "stale".equals(stale.get().error()), "other editor stale " + stale.get());
-                var actual = (ZombiesMap) FPSMCore.getInstance().getMapByTypeWithName("zombies",room.mapName()).orElseThrow();
-                var file = ServerMapStorage.get(level.getServer()).paths().map("zombies",room.mapName()).resolve("map.json");
-                var value = MapDefinitionCodec.decode(MapData.CODEC,JsonParser.parseString(Files.readString(file)).getAsJsonObject());
-                helper.assertTrue(actual!=map && actual.objects().equals(value.objects()) &&
-                        actual.objects().weaponWalls().size()==1, "published runtime equals persisted");
-                DeploymentAccess.close(editor,a);
-                DeploymentAccess.close(other,b);
-                if (recovery) {
-                    level.removePlayerImmediately(editor, Entity.RemovalReason.DISCARDED);
-                    exerciseArchiveRecovery(helper, actual, room, p);
-                    helper.succeed();
-                } else exerciseDedicatedTool(helper,editor,room,p);
-            } catch (java.io.IOException failure) {
-                throw new IllegalStateException(failure);
+            helper.assertTrue(editor.client.save(op,batch).equals(result),"duplicate receipt");
+            helper.assertTrue("replay".equals(editor.client.save(op,delta(view,List.of())).error()),"same operation different payload");
+            other.client.flush();
+            var stale = other.client.receipt(race,seq2);
+            helper.assertTrue("stale".equals(stale.error()), "other editor stale " + stale);
+            var actual = map(room);
+            var file = ServerMapStorage.get(level.getServer()).paths().map("zombies",room.mapName()).resolve("map.json");
+            var value = MapDefinitionCodec.decode(MapData.CODEC,JsonParser.parseString(Files.readString(file)).getAsJsonObject());
+            helper.assertTrue(actual!=map && actual.objects().equals(value.objects()) &&
+                    actual.objects().weaponWalls().size()==1, "published runtime equals persisted");
+            if (recovery) {
+                exerciseArchiveRecovery(helper, actual, room, p, false);
+                if ("stage".equals(System.getProperty("codpattern.zombies.archiveStage")))
+                    stageReplacedArchive(helper,p.east(5));
+            } else {
+                var current = editor.client.read(room);
+                var stack = editor.player.getMainHandItem();
+                stack.getOrCreateTag().putString("old-extra","keep");
+                var rotated = change(current.elements().get(0),"facing","south");
+                var rotation = editor.submit(delta(current,List.of(edit(Action.EDIT,rotated))));
+                helper.assertTrue(rotation.success() && level.getBlockState(p).getValue(BlockStateProperties.HORIZONTAL_FACING)==Direction.SOUTH,
+                        "rotate owned facility " + rotation);
+                helper.assertTrue(stack.getTag().getString("old-extra").equals("keep"),"unrelated tool NBT is preserved");
+                exerciseFacilityManagement(helper,room,p);
             }
-        });
-    }
-
-    private static void exerciseDedicatedTool(GameTestHelper helper, ServerPlayer editor, RoomId room, BlockPos pos) {
-        var stack = editor.getMainHandItem();
-        stack.getOrCreateTag().putString("old-extra","keep");
-        var service = ZombiesDeployToolService.instance();
-        var draft = new ZombiesDeployDraft(room.mapName(), ZombiesDeployFieldSchema.WEAPON_WALL,
-                0,ZombiesDeployFieldSchema.PROFILE_MVP3,Map.of());
-        service.snapshot(editor,stack,draft,"","ok","");
-        var staged = service.setField(editor,stack,draft,"facing","south");
-        helper.assertTrue(staged.success(),"stage rotation " + staged.code());
-        var answer = new AtomicReference<ZombiesDeployServiceResult<ZombiesDeploySnapshot>>();
-        var queued = service.submit(editor, stack, ZombiesDeployTool.getDraft(stack),false,answer::set);
-        helper.assertTrue(queued.code().equals("queued") && !queued.success() && service.pending(editor),
-                "bound tool uses receipt " + queued.code());
-        helper.runAfterDelay(7, () -> {
-            var saved = answer.get();
-            helper.assertTrue(saved!=null && saved.success() && !service.pending(editor),
-                    "dedicated tool receipt " + (saved == null ? "none" : saved.code()));
-            helper.assertTrue(helper.getLevel().getBlockState(pos).getValue(BlockStateProperties.HORIZONTAL_FACING)==Direction.SOUTH,
-                    "dedicated tool rotates owned facility");
-            helper.assertTrue(stack.getTag().getString("old-extra").equals("keep"),"legacy tool NBT");
-            var result = service.submit(editor,stack,draft.withMapDraft("fake",BlockPos.ZERO,new BlockPos(3,3,3)),
-                    true, ignored -> {});
-            helper.assertTrue(!result.success() && result.code().equals("capture"), "forged corners rejected");
-            var bridge = com.cdp.codpattern.app.zombies.ZombiesModeModule.INSTANCE.deploymentTool();
-            var first = pos.offset(-2,0,-2);
-            var second = pos.offset(2,3,2);
-            for (var corner : List.of(first,second)) {
-                helper.getLevel().setBlockAndUpdate(corner,Blocks.STONE.defaultBlockState());
-                helper.getLevel().setBlockAndUpdate(corner.above(),Blocks.AIR.defaultBlockState());
-                helper.getLevel().setBlockAndUpdate(corner.above(2),Blocks.AIR.defaultBlockState());
-                editor.moveTo(corner.getX()+.5,corner.getY()+1,corner.getZ()+.5,0,90);
-                var captured = bridge.capture(editor,stack,ToolInteractionHit.fromClicked(corner,Direction.UP),
-                        first.equals(corner));
-                helper.assertTrue(corner.equals(captured),"authoritative corner");
-            }
-            var name = "Z-Created-" + UUID.randomUUID().toString().substring(0,6);
-            var request = ZombiesDeployDraft.empty().withMapDraft(name,first,second);
-            answer.set(null);
-            var creating = service.submit(editor,stack,request,true,answer::set);
-            helper.assertTrue(creating.code().equals("queued"),"bound creation " + creating.code());
-            helper.runAfterDelay(8,() -> {
-                var receipt = answer.get();
-                helper.assertTrue(receipt != null && receipt.success() &&
-                        FPSMCore.getInstance().getMapByTypeWithName("zombies",name).isPresent(),
-                        "map created through host queue " + (receipt == null ? "none" : receipt.code()));
-                service.clear(editor);
-                helper.getLevel().removePlayerImmediately(editor, Entity.RemovalReason.DISCARDED);
-                try { exerciseFacilityManagement(helper, room, pos); }
-                catch (java.io.IOException failure) { throw new IllegalStateException(failure); }
-                helper.succeed();
-            });
-        });
+        }
+        System.out.println("PASS ZOMBIES_CONCURRENT two queued admins, replay, conflict, management recovery=" + recovery);
+        helper.succeed();
     }
 
     private static void exerciseFacilityManagement(GameTestHelper helper, RoomId room, BlockPos pos)
-            throws java.io.IOException {
+            throws Exception {
         var level = helper.getLevel();
         var server = level.getServer();
         var storage = ServerMapStorage.get(server);
@@ -313,6 +264,7 @@ public final class ZombiesDeploymentGameTests {
         var original = JsonParser.parseString(Files.readString(root.resolve("map.json"))).getAsJsonObject();
         original.getAsJsonArray("weaponWalls").get(0).getAsJsonObject().addProperty("extension", 17);
         Files.writeString(root.resolve("map.json"), original.toString());
+        recoverInterruptedRename(helper,room,target,pos,root,destination);
         var renamed = MapMutationService.rename(server, room, MapManagementService.revision(server, room), target.mapName());
         helper.assertTrue(renamed.outcome() == MapMutationService.Outcome.RENAMED && !Files.exists(root)
                         && Files.readString(destination.resolve("deployment/other.json")).equals("{\"external\":98}")
@@ -332,6 +284,19 @@ public final class ZombiesDeploymentGameTests {
                         && revision.equals(MapManagementService.revision(server, target)),
                 "delete leaves third-party edits untouched " + denied);
         level.setBlockAndUpdate(pos, facility);
+        var replay = MapMutationService.delete(server,target,revision);
+        helper.assertTrue(replay.outcome()==MapMutationService.Outcome.FAILED && level.getBlockState(pos).equals(facility)
+                && revision.equals(MapManagementService.revision(server,target)),"a same-image replacement is still foreign");
+        // Only the fixture owner removes the replacement. Rebuild the missing block through the authorized workbench.
+        level.setBlockAndUpdate(pos,Blocks.AIR.defaultBlockState());
+        try (var operator = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+            var view = operator.client.read(target);
+            var wall = view.elements().stream().filter(e -> e.layer().equals("weaponWalls")).findFirst().orElseThrow();
+            var repaired = operator.save(view,List.of(edit(Action.REPAIR,wall)));
+            helper.assertTrue(level.getBlockState(pos).equals(facility) && reload(level,target).equals(map(target).objects()),
+                    "explicit repair reestablishes the registered facility");
+            revision = repaired.revision();
+        }
         var removed = MapMutationService.delete(server, target, revision);
         helper.assertTrue(removed.outcome() == MapMutationService.Outcome.DELETED
                         && !Files.exists(destination) && level.getBlockState(pos).isAir()
@@ -340,34 +305,114 @@ public final class ZombiesDeploymentGameTests {
                 "archive clears the exact owned image " + removed);
     }
 
-    private static final java.nio.file.Path RESTART_PROOF = java.nio.file.Path.of("zombies-archive-test.properties");
+    /** Interrupt a real journal between the source move and the catalog swap, then recover twice. */
+    private static void recoverInterruptedRename(GameTestHelper helper, RoomId room, RoomId target, BlockPos pos,
+                                                 Path root, Path destination) throws java.io.IOException {
+        var level = helper.getLevel();
+        var server = level.getServer();
+        var storage = ServerMapStorage.get(server);
+        var original = map(room);
+        var provider = (ModeMapMutationProvider) ModeMapPersistenceRegistry.find(room.gameType()).orElseThrow();
+        var files = new LinkedHashMap<String,byte[]>();
+        try (var walk = Files.walk(root)) {
+            for (Path p : walk.filter(Files::isRegularFile).sorted().toList())
+                files.put(root.relativize(p).toString(),Files.readAllBytes(p));
+        }
+        var layout = DeploymentFacilities.prepare(level,room,target,root,provider.captureDefinition(original));
+        var journal = new MapManagementJournal(server,storage);
+        var op = journal.prepareRename(room.gameType(),room.mapName(),target.mapName(),List.copyOf(files.keySet()),
+                original.getMapTeams().createdScoreboardTeamNames(),layout.approval());
+        var staged = journal.createRenameDestination(op);
+        var backup = Path.of(op.backup).toAbsolutePath().normalize();
+        helper.assertTrue(staged.equals(destination) && !staged.equals(root)
+                        && backup.startsWith(storage.paths().metadata().toAbsolutePath().normalize())
+                        && Files.notExists(backup),"isolated reservation before simulated rename");
+        for (var file : files.keySet()) {
+            var path = staged.resolve(file);
+            Files.createDirectories(path.getParent());
+            Files.copy(root.resolve(file),path);
+        }
+        var data = JsonParser.parseString(Files.readString(root.resolve("map.json"))).getAsJsonObject();
+        Files.writeString(staged.resolve("map.json"),MapDefinitionCodec.withName(data,target.mapName()).toString());
+        layout.stage(staged);
+        var block = level.getBlockState(pos);
+        Files.createDirectories(backup.getParent());
+        Files.move(root,backup);
+        DeploymentFacilities.verifyRename(server,room,target,backup,staged,layout.approval());
+        helper.assertTrue(journal.read(op).state.equals("PREPARED") && Files.notExists(root),
+                "interrupt only after the rename and ownership images are staged");
+        for (int attempt=0;attempt<2;attempt++) {
+            new MapManagementJournal(server,storage).recoverAll();
+            helper.assertTrue(!storage.blocked("zombies") && Files.notExists(backup) && Files.notExists(destination)
+                    && Files.notExists(storage.paths().metadata().resolve("management/"+op.id+".json"))
+                    && map(room)==original && FPSMCore.getInstance().getMapByTypeWithName("zombies",target.mapName()).isEmpty()
+                    && level.getBlockState(pos).equals(block),"PREPARED rename restores the source identity");
+            for (var file : files.entrySet()) {
+                helper.assertTrue(Arrays.equals(file.getValue(),Files.readAllBytes(root.resolve(file.getKey()))),
+                        "rollback restores the exact source bytes "+file.getKey());
+            }
+        }
+        System.out.println("PASS ZOMBIES_RENAME_PREPARED "+op.id+" files="+files.size()+" recoveries=2");
+    }
 
-    /** Optional two-process test. Only use a disposable GameTest directory and the same host in both runs. */
-    private static void verifyRestart(GameTestHelper helper) throws java.io.IOException {
-        var proof = new java.util.Properties();
-        try (var stream = Files.newInputStream(RESTART_PROOF)) { proof.load(stream); }
+    private static final Path RESTART_PROOF = Path.of("zombies-archive-test.properties");
+    private static final Path REPLACED_PROOF = Path.of("zombies-archive-replaced.properties");
+
+    /** Keep the clean archive independent from the one challenged by a matching foreign replacement. */
+    private static void stageReplacedArchive(GameTestHelper helper, BlockPos pos) throws Exception {
+        var level = helper.getLevel();
+        var room = RoomId.of("zombies","Z-Replaced-"+UUID.randomUUID().toString().substring(0,6));
+        var source = new ZombiesMap(level,room.mapName(),new AreaData(pos.offset(-2,-2,-2),pos.offset(3,3,3)));
+        EndTeleportService.registerAndSaveNew(level.getServer(),source);
+        for (Direction d : Direction.values()) level.setBlockAndUpdate(pos.relative(d),Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(pos,Blocks.AIR.defaultBlockState());
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+            var opened = editor.client.read(room);
+            var wall = change(element("weaponWalls","replacement-test",pos),"facing","west");
+            editor.save(opened,List.of(editor.place(wall)));
+        }
+        exerciseArchiveRecovery(helper,map(room),room,pos,true);
+    }
+
+    private record ArchiveEvidence(RoomId room, UUID id, BlockPos pos) {}
+
+    private static ArchiveEvidence readArchiveEvidence(GameTestHelper helper, Path record) throws java.io.IOException {
+        var proof = new Properties();
+        try (var stream = Files.newInputStream(record)) { proof.load(stream); }
         var storage = ServerMapStorage.get(helper.getLevel().getServer());
-        var room = RoomId.of("zombies", proof.getProperty("room"));
-        var id = UUID.fromString(proof.getProperty("id"));
-        var manifest = java.nio.file.Path.of(proof.getProperty("manifest"));
-        var pos = BlockPos.of(Long.parseLong(proof.getProperty("pos")));
+        var manifest = Path.of(proof.getProperty("manifest"));
         helper.assertTrue(manifest.startsWith(storage.paths().metadata().resolve("trash"))
                         && proof.getProperty("digest").equals(com.cdp.codpattern.config.storage.StorageFiles.digest(manifest)),
-                "restart requires the same verified archive");
-        var source = storage.paths().map(room.gameType(), room.mapName());
+                "restart requires the same verified archive "+record);
+        return new ArchiveEvidence(RoomId.of("zombies",proof.getProperty("room")),
+                UUID.fromString(proof.getProperty("id")),BlockPos.of(Long.parseLong(proof.getProperty("pos"))));
+    }
+
+    /** Both committed decisions must be resolved by the server's startup recovery, including a second cold boot. */
+    private static void verifyRestart(GameTestHelper helper) throws java.io.IOException {
+        var clean = readArchiveEvidence(helper,RESTART_PROOF);
+        var replaced = readArchiveEvidence(helper,REPLACED_PROOF);
+        helper.assertTrue(!clean.id().equals(replaced.id()) && !clean.room().equals(replaced.room())
+                && !clean.pos().equals(replaced.pos()),"independent archive decisions");
+        var storage = ServerMapStorage.get(helper.getLevel().getServer());
         helper.succeedWhen(() -> {
-            helper.assertTrue(!storage.blocked("zombies")
-                            && !Files.exists(storage.paths().metadata().resolve("management/" + id + ".json"))
-                            && !Files.exists(source)
-                            && FPSMCore.getInstance().getMapByTypeWithName(room.gameType(), room.mapName()).isEmpty()
-                            && helper.getLevel().getBlockState(pos).isAir(),
-                    "restart must complete journal, release hold and clear archived facility");
-            System.out.println("ZOMBIES_ARCHIVE_RESUMED " + id + " " + room + " " + pos);
+            for (var probe : List.of(clean,replaced)) {
+                var room = probe.room();
+                var source = storage.paths().map(room.gameType(),room.mapName());
+                helper.assertTrue(!storage.blocked("zombies")
+                                && !Files.exists(storage.paths().metadata().resolve("management/"+probe.id()+".json"))
+                                && !Files.exists(source)
+                                && FPSMCore.getInstance().getMapByTypeWithName(room.gameType(),room.mapName()).isEmpty()
+                                && helper.getLevel().getBlockState(probe.pos()).isAir(),
+                        "restart must complete journal, release hold and clear archived facility "+room);
+            }
+            for (var probe : List.of(clean,replaced))
+                System.out.println("ZOMBIES_ARCHIVE_RESUMED "+probe.id()+" "+probe.room()+" "+probe.pos());
         });
     }
 
-    private static void exerciseArchiveRecovery(GameTestHelper helper, ZombiesMap map, RoomId room, BlockPos pos)
-            throws java.io.IOException {
+    private static void exerciseArchiveRecovery(GameTestHelper helper, ZombiesMap map, RoomId room, BlockPos pos,
+                                                boolean replacementProbe) throws java.io.IOException {
         var level = helper.getLevel();
         var server = level.getServer();
         var storage = ServerMapStorage.get(server);
@@ -378,7 +423,9 @@ public final class ZombiesDeploymentGameTests {
         var provider = (ModeMapMutationProvider) ModeMapPersistenceRegistry.find(room.gameType()).orElseThrow();
         var journal = new MapManagementJournal(server, storage);
         var approval = DeploymentFacilities.prepare(level, room, null, root, provider.captureDefinition(map)).approval();
-        for (boolean commit : new boolean[]{false, true}) {
+        // PREPARED is exercised before staging the first COMMITTED record. Running global recovery
+        // in the second fixture would prematurely finish the independent clean record.
+        for (boolean commit : replacementProbe ? new boolean[]{true} : new boolean[]{false,true}) {
             var receipt = storage.migration().prepareArchive(room.gameType(), room.mapName());
             var archive = java.nio.file.Path.of(receipt.target());
             var op = journal.prepareDelete(room.gameType(), room.mapName(), receipt,
@@ -389,27 +436,41 @@ public final class ZombiesDeploymentGameTests {
                 journal.commit(op);
                 provider.retire(map);
                 helper.assertTrue(level.getBlockState(pos).equals(image), "no world edits before journal recovery");
-                if ("stage".equals(System.getenv("CDP_ZOMBIES_ARCHIVE_TEST"))) {
+                boolean stage = "stage".equals(System.getProperty("codpattern.zombies.archiveStage"));
+                if (!stage || replacementProbe) {
+                    // A substituted block after the decision must not be accepted as the old or new image.
+                    level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+                    boolean rejected = false;
+                    try { journal.finishCommitted(journal.read(op)); }
+                    catch (java.io.IOException changed) { rejected = true; }
+                    helper.assertTrue(rejected && level.getBlockState(pos).is(Blocks.STONE)
+                                    && journal.read(op).state.equals("COMMITTED"), "preserve unresolved committed record");
+                    level.setBlockAndUpdate(pos, image);
+                    boolean replacementRejected = false;
+                    try { journal.finishCommitted(journal.read(op)); }
+                    catch (java.io.IOException changed) { replacementRejected = true; }
+                    helper.assertTrue(replacementRejected && level.getBlockState(pos).equals(image)
+                                    && journal.read(op).state.equals("COMMITTED"),
+                            "matching replacement cannot impersonate a managed block during committed recovery");
+                    // The foreign owner takes the replacement away. Recovery now sees the committed air image.
+                    helper.assertTrue(level.setBlockAndUpdate(pos,Blocks.AIR.defaultBlockState())
+                            && journal.read(op).state.equals("COMMITTED") && level.isEmptyBlock(pos),
+                            "owner cleared the replacement without altering the pending decision");
+                    System.out.println("PASS ZOMBIES_ARCHIVE_REPLACED pending="+op.id+" denied=stone+replay owner=air");
+                }
+                if (stage) {
                     var proof = new java.util.Properties();
                     proof.setProperty("room", room.mapName());
                     proof.setProperty("id", op.id);
                     proof.setProperty("manifest", archive.resolve("deployment/owned.json").toString());
                     proof.setProperty("digest", approval.source());
                     proof.setProperty("pos", Long.toString(pos.asLong()));
-                    try (var stream = Files.newOutputStream(RESTART_PROOF, java.nio.file.StandardOpenOption.CREATE_NEW)) {
+                    try (var stream = Files.newOutputStream(replacementProbe ? REPLACED_PROOF : RESTART_PROOF, java.nio.file.StandardOpenOption.CREATE_NEW)) {
                         proof.store(stream, "Isolated GameTest probe");
                     }
-                    System.out.println("ZOMBIES_ARCHIVE_STAGED " + op.id + " " + room + " " + pos + " " + image);
+                    System.out.println("ZOMBIES_ARCHIVE_STAGED " + op.id + " " + room + " " + pos + " " + level.getBlockState(pos));
                     return;
                 }
-                // A substituted block after the decision must not be accepted as the old or new image.
-                level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
-                boolean rejected = false;
-                try { journal.finishCommitted(journal.read(op)); }
-                catch (java.io.IOException changed) { rejected = true; }
-                helper.assertTrue(rejected && level.getBlockState(pos).is(Blocks.STONE)
-                                && journal.read(op).state.equals("COMMITTED"), "preserve unresolved committed record");
-                level.setBlockAndUpdate(pos, image);
             }
             new MapManagementJournal(server, storage).recoverAll();
             helper.assertTrue(!storage.blocked("zombies")

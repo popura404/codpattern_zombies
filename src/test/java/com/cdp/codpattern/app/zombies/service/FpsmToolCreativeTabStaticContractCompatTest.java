@@ -20,30 +20,28 @@ public final class FpsmToolCreativeTabStaticContractCompatTest {
 
     public static void main(String[] args) throws IOException {
         String zombiesBootstrap = Files.readString(ZOMBIES_BOOTSTRAP);
-        String zombiesItemRegister = Files.readString(ZOMBIES_ITEM_REGISTER);
         String zombiesBlockRegister = Files.readString(ZOMBIES_BLOCK_REGISTER);
-        requireContains(zombiesBootstrap, "modEventBus.addListener(ZombiesItemRegister::onBuildCreativeModeTabContents);",
-                "Zombies deploy tool creative tab listener must be registered by the addon bootstrap");
-        requireContains(zombiesBootstrap, "ZombiesItemRegister.ITEMS.register(modEventBus);",
-                "Zombies deploy tool item must be registered by the addon bootstrap");
-        requireContains(zombiesItemRegister, "\"zombies_deploy_tool\"",
-                "zombies deploy tool item id must remain registered");
-        String zombiesCreativeTabBody = methodBody(
-                zombiesItemRegister,
-                "public static void onBuildCreativeModeTabContents");
+        requireAbsent(zombiesBootstrap, "ZombiesItemRegister", "retired addon tool must not be registered");
+        if (Files.exists(ZOMBIES_ITEM_REGISTER)) throw new AssertionError("addon item register survived migration");
         String zombiesBlockCreativeTabBody = methodBody(
                 zombiesBlockRegister,
                 "public static void onBuildCreativeModeTabContents");
-        requireContains(zombiesCreativeTabBody, "FPSMCreativeModeTabRegister.CODPATTERN_TOOLS_AND_ITEMS_KEY.equals(event.getTabKey())",
-                "Zombies deploy tool must be added to the COD Pattern tools and items tab");
-        requireContains(zombiesCreativeTabBody, "event.accept(ZOMBIES_DEPLOY_TOOL);",
-                "zombies deploy tool must appear in the creative tab");
+        requireAbsent(zombiesBlockCreativeTabBody,"ZOMBIES_DEPLOY_TOOL","no duplicate deployment item");
         requireContains(zombiesBlockCreativeTabBody, "FPSMCreativeModeTabRegister.CODPATTERN_TOOLS_AND_ITEMS_KEY.equals(event.getTabKey())",
                 "Zombies block items must target the COD Pattern tools and items tab");
         requireContains(zombiesBlockCreativeTabBody, "event.accept(ZOMBIES_RED_PLAYER_BARRIER_ITEM);",
                 "Zombies red player barrier must appear in the COD Pattern tools and items tab");
-        requireAbsent(zombiesCreativeTabBody, "hasPermissions",
-                "Zombies deploy tool must not be hidden behind the operator-items permission toggle");
+        String publicTab = methodBody(zombiesBlockCreativeTabBody,
+                "if (FPSMCreativeModeTabRegister.CODPATTERN_TOOLS_AND_ITEMS_KEY.equals(event.getTabKey()))");
+        requireAbsent(publicTab, "hasPermissions", "public barrier remains visible");
+        requireContains(publicTab, "event.accept(ZOMBIES_RED_PLAYER_BARRIER_ITEM);", "public barrier visibility");
+        String operatorTabs = methodBody(zombiesBlockCreativeTabBody, "if (event.hasPermissions()");
+        for (String item : java.util.List.of("POWER_SWITCH", "WEAPON_WALL_BOX", "AMMO_BOX", "ARMOR_STATION_BOX",
+                "SODA_MACHINE_BOX", "ULTIMATE_MACHINE_BOX", "MYSTERY_BOX")) {
+            String line = "event.accept(ZOMBIES_" + item + "_ITEM);";
+            requireContains(operatorTabs, line, "operator facility visibility");
+            requireAbsent(publicTab, line, "facilities must retain the operator check");
+        }
 
         System.out.println("PASS FPSM tool creative tab static contract compat");
     }

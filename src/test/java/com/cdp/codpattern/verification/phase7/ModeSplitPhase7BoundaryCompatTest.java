@@ -58,12 +58,12 @@ public final class ModeSplitPhase7BoundaryCompatTest {
                 "com.cdp.codpattern.app.zombies.bootstrap.ZombiesBootstrap",
                 List.of("ModeModules.contribute(ZombiesModeModule.INSTANCE)"),
                 "com.cdp.codpattern.app.zombies.ZombiesModeModule",
-                List.of("implements ModeModule", "ZombiesGameModeDefinitions.definitions()",
+                List.of("implements ModeModule", "ZombiesGameModeDefinitions.definitions()", "deploymentProviders()",
                         "playerLoginContributors()", "areaProtectionContributors()"),
                 "com.cdp.codpattern.app.zombies.bootstrap.ZombiesClientBootstrap",
-                List.of("ModeClientActionHandlers.register(", "ModeGuiOverlayContributors.register("),
-                "com.cdp.codpattern.app.zombies.bootstrap.ZombiesNetworkPacketContributor",
-                List.of("ModeNetworkPacketContributions.install(", "ModeNetworkPacketSlots."),
+                List.of("ZombiesDeploymentModule.installClient()", "ModeGuiOverlayContributors.register("),
+                "com.cdp.codpattern.app.zombies.deploy.v2.ZombiesDeploymentModule",
+                List.of("List.of(ZombiesDeployment.INSTANCE)", "ZombiesFacilityComponent.install()"),
                 "com.cdp.codpattern.app.zombies.model.ZombiesGameModeDefinitions",
                 List.of("Optional.of(ZombiesRuntimeProvider.INSTANCE)"));
 

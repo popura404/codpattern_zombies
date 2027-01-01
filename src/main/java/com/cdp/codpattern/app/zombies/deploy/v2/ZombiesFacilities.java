@@ -20,12 +20,16 @@ enum ZombiesFacilities implements DeploymentResources {
             "powerSwitch", "power_switch", "sodaMachines", "soda_machine_box",
             "ultimateMachines", "ultimate_machine_box", "mysteryBoxes", "mystery_box");
 
+    static ResourceLocation material(String layer) {
+        return ResourceLocation.parse("codpattern:zombies_" + Objects.requireNonNull(BLOCKS.get(layer)));
+    }
+
     @Override public Map<String,String> files() { return Map.of(); }
 
     @Override public Map<String,ResourceLocation> blocks() {
         var result = new LinkedHashMap<String,ResourceLocation>();
-        for (String block : BLOCKS.values()) for (String facing : ZombiesDeployment.FACING)
-            result.put(block + "_" + facing, ResourceLocation.parse("codpattern:zombies_" + block));
+        for (String layer : BLOCKS.keySet()) for (String facing : ZombiesDeployment.FACING)
+            result.put(BLOCKS.get(layer) + "_" + facing, material(layer));
         return result;
     }
 
@@ -36,7 +40,7 @@ enum ZombiesFacilities implements DeploymentResources {
         return result;
     }
 
-    // Erased JDK signature keeps the provider loadable on hosts predating managed identity changes.
+    @Override
     public Optional<Function<JsonObject, List<Placement>>> managementLayout() {
         return Optional.of(definition -> {
             String dimension = definition.get("levelName").getAsString();

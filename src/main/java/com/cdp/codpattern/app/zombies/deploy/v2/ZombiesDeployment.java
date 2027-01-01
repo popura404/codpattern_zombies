@@ -7,14 +7,12 @@ import com.cdp.codpattern.app.match.persistence.MapDefinitionCodec;
 import com.cdp.codpattern.compat.fpsmatch.data.zombies.ZombiesMapData;
 import com.cdp.codpattern.compat.fpsmatch.map.zombies.ZombiesMap;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.InteractionHand;
 
 import java.util.*;
 
 enum ZombiesDeployment implements DeploymentProvider, DeploymentReader {
     INSTANCE;
 
-    static final ResourceLocation TOOL = ResourceLocation.parse("codpattern_zombies:deploy");
     static final String COMPONENT = "codpattern_zombies:rotate";
     static final String PREFIX = "deployment.codpattern_zombies.zombies.";
     static final List<String> FACING = List.of("north", "east", "south", "west");
@@ -36,9 +34,7 @@ enum ZombiesDeployment implements DeploymentProvider, DeploymentReader {
                     ""), COST, POWER),
             facility("ultimateMachines", POWER),
             facility("mysteryBoxes")
-    ), EnumSet.allOf(Access.class), List.of(new DeploymentToolBinding(TOOL,
-            ResourceLocation.parse("codpattern:zombies_deploy_tool"), Set.of(InteractionHand.MAIN_HAND),
-            EnumSet.allOf(Access.class))));
+    ), EnumSet.of(Access.READ, Access.CREATE, Access.SAVE, Access.RESIZE));
 
     private static Field integer(String key, int min, int initial) {
         return new Field(key, Kind.INTEGER, true, Integer.toString(initial), min, Integer.MAX_VALUE, List.of(), "");
@@ -60,7 +56,9 @@ enum ZombiesDeployment implements DeploymentProvider, DeploymentReader {
         for (String key : List.of("areaFrom","areaTo","interactionPos")) anchors.put(key, Pick.ADJACENT);
         return new Layer("barriers", "barriers", Scope.GLOBAL, List.of("global"), Shape.OBJECT,
                 Cardinality.MANY, 8192, anchors, List.of(new Field("name", Kind.TEXT, false, "", 0, 128, List.of(), ""),
-                integer("group", 1, 2), integer("entryId", 0, 1)), actions(), "barriers", "");
+                integer("group", 1, 2), integer("entryId", 0, 1),
+                new Field("blocksPlayersOnly", Kind.BOOLEAN, true, "true", 0, 1, List.of(), "")),
+                actions(), "barriers", "");
     }
 
     private static Layer facility(String name, Field... extra) {
@@ -98,6 +96,6 @@ enum ZombiesDeployment implements DeploymentProvider, DeploymentReader {
         var counts = new ArrayList<DeploymentSummary.Count>();
         for (int i = 0; i < SCHEMA.layers().size(); ++i)
             counts.add(new DeploymentSummary.Count(SCHEMA.layers().get(i).id(), "global", sizes[i]));
-        return new DeploymentSummary(counts, ZombiesEdit.ready(data, map.serverConfig().getBarrierGroups()) ? "ready" : "not_ready");
+        return new DeploymentSummary(counts, ZombiesEdit.ready(data, map.barrierGroupRulesForPreview()) ? "ready" : "not_ready");
     }
 }

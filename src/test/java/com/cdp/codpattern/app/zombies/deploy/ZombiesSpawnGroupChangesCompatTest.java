@@ -12,34 +12,21 @@ import com.mojang.serialization.JsonOps;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 
-import java.util.LinkedHashMap;
+import static com.cdp.codpattern.app.zombies.deploy.v2.ZombiesNativeEdits.*;
+import static com.cdp.codpattern.app.match.deployment.api.DeploymentDescriptor.Action.*;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 public final class ZombiesSpawnGroupChangesCompatTest {
     public static void main(String[] args) {
-        var none = ZombiesSpawnGroupFields.parse(Map.of());
-        check(none.equals(ZombiesSpawnGroupChanges.NONE), "both missing lists must be no action");
-        check(ZombiesSpawnGroupFields.parse(Map.of("enableSpawnGroups", " ;，\n ", "disableSpawnGroups", ""))
-                .equals(none), "empty placeholders must not become group zero");
-        check(ZombiesSpawnGroupFields.parse("enableSpawnGroups", "3,1，2;3；0\r\n4")
-                .equals(Set.of(0, 1, 2, 3, 4)), "paste separators and duplicate removal");
-        check(ZombiesSpawnGroupFields.format(Set.of(3, 0, 1)).equals("0, 1, 3"), "stable sorted serialization");
-        for (String invalid : List.of("-1", "1.2", "1-3", "*", "2147483648", "+1", "foo")) {
-            try {
-                ZombiesSpawnGroupFields.parse("disableSpawnGroups", invalid);
-                throw new AssertionError("must reject " + invalid);
-            } catch (ZombiesSpawnGroupFields.InvalidGroups error) {
-                check(error.field().equals("disableSpawnGroups") && error.entry().equals(invalid), "error identifies input");
-            }
-        }
-        try {
-            ZombiesSpawnGroupFields.parse(Map.of("enableSpawnGroups", "1,2", "disableSpawnGroups", "2,3"));
-            throw new AssertionError("overlap must fail");
-        } catch (ZombiesSpawnGroupFields.InvalidGroups error) {
-            check(error.conflict() && error.entry().equals("2"), "overlap names conflicting groups");
-        }
+        var none = ZombiesSpawnGroupChanges.NONE;
+        check(none.equals(new ZombiesSpawnGroupChanges(null,null)), "both missing lists must be no action");
+        check(new ZombiesSpawnGroupChanges(Set.of(4,3,1,0),Set.of()).enable().stream().toList()
+                .equals(List.of(0,1,3,4)), "stable sorted serialization");
+        var overlapping = new ZombiesSpawnGroupChanges(Set.of(1,2),Set.of(2,3));
+        check(!overlapping.valid() && overlapping.conflicts().equals(Set.of(2)), "overlap names conflicting groups");
+        check(!new ZombiesSpawnGroupChanges(Set.of(-1),Set.of()).valid(),"negative group is invalid");
         var state = new ZombiesActiveSpawnGroupService();
         check(state.snapshot().equals(Set.of(0)), "initial group zero");
         state.apply(none);
@@ -58,34 +45,34 @@ public final class ZombiesSpawnGroupChangesCompatTest {
 
     public static void runRuntime() {
         main(new String[0]);
-        var denied = edit(ZombiesMapObjects.EMPTY,ZombiesDeployObjectEditor.Operation.ADD,-1,
-                Map.of("objectId","door-a","group","10","enableSpawnGroups","3","disableSpawnGroups","0;2"));
-        check(!denied.success() && "field.barrier_rules_file_only".equals(denied.code()), "inline actions are rejected");
-        var first = edit(ZombiesMapObjects.EMPTY,ZombiesDeployObjectEditor.Operation.ADD,-1,
-                Map.of("objectId","door-a","group","10","entryId","1"));
-        check(first.success(), "first binding parses");
-        var second = edit(first.objects(),ZombiesDeployObjectEditor.Operation.ADD,-1,
-                Map.of("objectId","door-b","group","10","entryId","1"));
-        check(second.success(), "linked binding parses");
+        var base = encode(ZombiesMapObjects.EMPTY);
+        var a = change(element("barriers","door-a",new BlockPos(5,64,0)),"group","10");
+        rejects(base,edit(ADD,change(a,"enableSpawnGroups","3")));
+        rejects(base,edit(ADD,change(a,"disableSpawnGroups","0;2")));
+        var b = change(element("barriers","door-b",new BlockPos(6,64,0)),"group","10");
+        var first = update(base,edit(ADD,a));
+        check(decode(first).barriers().get(0).group()==10, "first binding parses");
+        var pair = update(first,edit(ADD,b));
+        var second = decode(pair);
+        check(second.barriers().size()==2, "linked binding parses");
         var rules = com.cdp.codpattern.config.zombies.ZombiesBarrierGroupsConfig.parse("""
             {"schemaVersion":2,"groups":{"10":{"entries":{"1":{"cost":100}},
              "spawnGroupChanges":{"enable":[3],"disable":[0,2]}},"20":{"entries":{"1":{"cost":300}}}}}
             """,java.nio.file.Path.of("barrier_groups.json"));
         var changes = new ZombiesSpawnGroupChanges(Set.of(3),Set.of(0,2));
-        var resolved = rules.resolveObjects(second.objects());
-        check(resolved.barriers().stream().allMatch(b -> b.spawnGroupChanges().equals(changes)),
+        var resolved = rules.resolveObjects(second);
+        check(resolved.barriers().stream().allMatch(barrier -> barrier.spawnGroupChanges().equals(changes)),
                 "one rule defines both peers");
-        var moved = edit(second.objects(),ZombiesDeployObjectEditor.Operation.UPDATE,1,
-                Map.of("objectId","door-b","group","20","entryId","1"));
-        check(moved.success() && rules.resolveObjects(moved.objects()).barriers().get(0).spawnGroupChanges().equals(changes),
+        var moved = update(pair,edit(EDIT,change(b,"group","20")));
+        check(rules.resolveObjects(decode(moved)).barriers().get(0).spawnGroupChanges().equals(changes),
                 "moving a peer leaves its original group intact");
-        var copied = edit(moved.objects(),ZombiesDeployObjectEditor.Operation.DUPLICATE,1,Map.of());
-        check(copied.success() && copied.objects().barriers().get(2).entryId()==1, "copy preserves binding");
+        var copied = update(moved,edit(ADD,change(element("barriers","door-c",new BlockPos(7,64,0)),"group","20")));
+        check(decode(copied).barriers().get(2).entryId()==1, "copy preserves binding");
         var codec = ZombiesMapObjects.CODEC.codec();
-        var json = codec.encodeStart(JsonOps.INSTANCE, second.objects()).result().orElseThrow();
+        var json = codec.encodeStart(JsonOps.INSTANCE, second).result().orElseThrow();
         check(!json.toString().contains("spawnGroupChanges") && rules.resolveObjects(
                 codec.parse(JsonOps.INSTANCE,json).result().orElseThrow()).equals(resolved), "reload resolves linked actions");
-        var barrierJson = ZombiesBarrierData.CODEC.encodeStart(JsonOps.INSTANCE, second.objects().barriers().get(0)).result().orElseThrow().getAsJsonObject();
+        var barrierJson = ZombiesBarrierData.CODEC.encodeStart(JsonOps.INSTANCE, second.barriers().get(0)).result().orElseThrow().getAsJsonObject();
         barrierJson.remove("spawnGroupChanges");
         check(ZombiesBarrierData.CODEC.parse(JsonOps.INSTANCE, barrierJson).result().orElseThrow().spawnGroupChanges().equals(ZombiesSpawnGroupChanges.NONE),
                 "missing actions never imply same-number activation");
@@ -116,13 +103,6 @@ public final class ZombiesSpawnGroupChangesCompatTest {
                 RoomId.of("zombies", "inconsistent"), "inconsistent", false, inconsistentObjects));
         check(inconsistentReport.issues().stream().anyMatch(issue -> issue.code().key().equals("map.invalid_spawn_group_changes")), "manual inconsistent peer config fails validation");
 
-    }
-
-    private static ZombiesDeployObjectEditor.EditResult edit(ZombiesMapObjects objects, ZombiesDeployObjectEditor.Operation operation,
-            int index, Map<String, String> overrides) {
-        var fields = new LinkedHashMap<>(ZombiesDeployFieldSchema.defaultFields(ZombiesDeployFieldSchema.BARRIER));
-        fields.putAll(overrides);
-        return ZombiesDeployObjectEditor.edit(objects, operation, ZombiesDeployFieldSchema.BARRIER, index, fields);
     }
 
     private static void check(boolean condition, String message) { if (!condition) { throw new AssertionError(message); } }

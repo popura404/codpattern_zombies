@@ -1,7 +1,9 @@
 package com.cdp.codpattern.common.block;
 
+import com.cdp.codpattern.app.match.deployment.DeploymentFacilities;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
@@ -28,6 +30,12 @@ public final class ZombiesPowerSwitchBlock extends Block {
     }
 
     @Override
+    public void onRemove(BlockState state, Level level, BlockPos pos, BlockState next, boolean moving) {
+        if (level instanceof ServerLevel server) DeploymentFacilities.onRemoved(server, pos, state, next);
+        super.onRemove(state, level, pos, next, moving);
+    }
+
+    @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
         return defaultBlockState().setValue(FACING, context.getHorizontalDirection().getOpposite());
     }
@@ -43,21 +51,22 @@ public final class ZombiesPowerSwitchBlock extends Block {
     }
 
     public static boolean setPowered(Level level, BlockPos pos, boolean powered) {
-        if (level == null || pos == null) {
-            return false;
-        }
-        BlockState state = level.getBlockState(pos);
-        if (!(state.getBlock() instanceof ZombiesPowerSwitchBlock) || !state.hasProperty(POWERED)) {
-            return false;
-        }
+        if (!(level instanceof ServerLevel server) || pos == null || !server.getServer().isSameThread()
+                || !server.isInWorldBounds(pos) || !server.getWorldBorder().isWithinBounds(pos)) return false;
+        var chunk = server.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk == null) return false;
+        var state = chunk.getBlockState(pos);
+        // Recheck the current image, including POWERED. A visually identical replacement is foreign.
+        if (!state.is(CodPatternBlockRegister.ZOMBIES_POWER_SWITCH.get())
+                || !DeploymentFacilities.matchesForSync(server, pos, state)) return false;
         if (state.getValue(POWERED) == powered) {
             return true;
         }
 
         BlockState updatedState = state.setValue(POWERED, powered);
-        boolean changed = level.setBlock(pos, updatedState, Block.UPDATE_ALL);
+        boolean changed = server.setBlock(pos, updatedState, Block.UPDATE_ALL);
         if (changed) {
-            level.updateNeighborsAt(pos, updatedState.getBlock());
+            server.updateNeighborsAt(pos, updatedState.getBlock());
         }
         return changed;
     }

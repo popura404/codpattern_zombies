@@ -22,14 +22,11 @@ public final class ZombiesBootstrap {
             return;
         }
         ModeModules.contribute(ZombiesModeModule.INSTANCE);
-        ZombiesNetworkPacketContributor.install();
         DistExecutor.safeRunWhenOn(Dist.CLIENT, () -> ZombiesClientBootstrap::install);
 
         modEventBus.addListener(CodPatternBlockRegister::onBuildCreativeModeTabContents);
-        modEventBus.addListener(ZombiesItemRegister::onBuildCreativeModeTabContents);
         CodPatternBlockRegister.BLOCKS.register(modEventBus);
         CodPatternBlockRegister.ITEMS.register(modEventBus);
-        ZombiesItemRegister.ITEMS.register(modEventBus);
         ZombiesSoundRegister.SOUNDS.register(modEventBus);
     }
 }

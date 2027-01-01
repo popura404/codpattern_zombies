@@ -11,7 +11,6 @@ public final class ModeScopedToolPresentationStaticContractCompatTest {
     public static void main(String[] args) throws IOException {
         String zombiesPresentations = read("src/main/java/com/cdp/codpattern/app/zombies/model/ZombiesClientModePresentations.java");
         String zombiesItemText = read("src/main/java/com/cdp/codpattern/app/zombies/model/ZombiesModeItemText.java");
-        String zombiesTool = read("src/main/java/com/phasetranscrystal/fpsmatch/common/item/zombies/ZombiesDeployTool.java");
         String zombiesBarrierItem = read("src/main/java/com/cdp/codpattern/common/block/ZombiesRedPlayerBarrierItem.java");
 
         requireContains(zombiesPresentations, "ZOMBIES_ACCENT_COLOR = 0xFF9B2F2F",
@@ -20,10 +19,6 @@ public final class ModeScopedToolPresentationStaticContractCompatTest {
                 "Zombies item labels must use the Zombies color");
         requireContains(zombiesItemText, "tooltip.codpattern.applicable_mode",
                 "Zombies items must expose their applicable mode in the tooltip");
-        requireContains(zombiesTool, "ZombiesModeItemText.itemName(\"item.codpattern.zombies_deploy_tool\")",
-                "Zombies deploy tool must use the mode-colored display name");
-        requireContains(zombiesTool, "ZombiesModeItemText.applicableModeTooltip()",
-                "Zombies deploy tool must show its applicable mode");
         requireContains(zombiesBarrierItem, "ZombiesModeItemText.itemName(\"item.codpattern.zombies_red_player_barrier\")",
                 "Zombies red barrier must use the mode-colored display name");
         requireContains(zombiesBarrierItem, "ZombiesModeItemText.applicableModeTooltip()",
@@ -31,6 +26,7 @@ public final class ModeScopedToolPresentationStaticContractCompatTest {
 
         for (String locale : new String[]{"en_us", "zh_cn", "zh_tw", "ja_jp"}) {
             String zombiesLanguage = read("src/main/resources/assets/codpattern_zombies/lang/" + locale + ".json");
+            if (zombiesLanguage.contains("zombies_deploy_tool")) throw new AssertionError("retired label " + locale);
             requireContains(zombiesLanguage, "\"item.codpattern.zombies_red_player_barrier\"",
                     "Zombies red barrier item name must be localized in " + locale);
             requireContains(zombiesLanguage, "\"tooltip.codpattern.applicable_mode\"",

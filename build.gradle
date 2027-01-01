@@ -18,6 +18,11 @@ base {
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
 def barrierGroupRulesGameTests = project.hasProperty('barrierGroupRulesGameTests')
+def archiveStage = project.findProperty('archiveGameTestStage')
+if (archiveStage != null && !(archiveStage in ['stage','resume']))
+    throw new GradleException('Use -ParchiveGameTestStage=stage or resume with an isolated GameTest directory')
+if (archiveStage != null && !project.hasProperty('gameTestRunDirectory'))
+    throw new GradleException('Pass -PgameTestRunDirectory for the disposable archive restart fixture')
 def backpackGameTests = project.hasProperty('backpackGameTests')
 def baseAmmoArcanaGameTests = project.hasProperty('baseAmmoArcanaGameTests')
 if (baseAmmoArcanaGameTests && !backpackGameTests) {
@@ -97,7 +102,7 @@ def navigationDiagnostic = navigationReference || navigationDropMatrix || naviga
         || navigationQualification || navigationChunks || navigationDoors || navigationRaid || navigationScaledRoutes
         || navigationArrival || navigationRetarget || navigationStairs || navigationShapes || navigationLongRange
 def navigationVerification = navigationRegression || navigationDiagnostic || navigationMultiRoomLoad || navigationLoadSize != null
-def selectedTestGroups = [backpackGameTests, barrierGroupRulesGameTests, navigationLoadSize != null,
+def selectedTestGroups = [backpackGameTests, barrierGroupRulesGameTests, archiveStage != null, navigationLoadSize != null,
                           navigationMultiRoomLoad, navigationRegression, navigationReference, navigationDropMatrix, navigationDropChanges, navigationDropShapes, navigationLifecycle,
                           navigationDropSurfaces, navigationDropContext, navigationRoomLifecycle,
                           navigationQualification, navigationChunks, navigationDoors, navigationRaid, navigationScaledRoutes,
@@ -214,8 +219,10 @@ minecraft {
         gameTestServer {
             workingDirectory gameTestRunDirectory
             property 'codpattern.test.workspace', project.projectDir.absolutePath
+            if (archiveStage != null) property 'codpattern.zombies.archiveStage', archiveStage
             property 'codpattern.test.results', (findProperty('barrierGroupRulesResultsPath') ?: 'build/verification/barrier-group-rules/forge-results.txt').toString()
             property 'forge.enabledGameTestNamespaces', backpackGameTests ? backpackTestNamespaces
+                    : archiveStage != null ? 'codpattern_zombie_archive'
                     : barrierGroupRulesGameTests ? 'codpattern_barrier_rules'
                     : navigationVerification ? navigationHolder
                     : project.hasProperty('forceEndGameTests') ? 'codpattern_termination' : 'codpattern'
@@ -267,6 +274,7 @@ tasks.register('compileBarrierGroupRulesGameTests', JavaCompile) {
             'src/test/java/com/cdp/codpattern/app/zombies/service/ZombiesBarrierGroupRulesPurchaseCompatTest.java',
             'src/test/java/com/cdp/codpattern/app/zombies/service/ZombiesSpawnAssignmentServiceCompatTest.java',
             'src/test/java/com/cdp/codpattern/app/zombies/validation/ZombiesMapValidatorMvp2Mvp3CompatTest.java',
+            'src/test/java/com/cdp/codpattern/app/zombies/deploy/v2/ZombiesNativeEdits.java',
             'src/test/java/com/cdp/codpattern/app/zombies/deploy/ZombiesBarrierGroupRulesEditorCompatTest.java',
             'src/test/java/com/cdp/codpattern/app/zombies/deploy/ZombiesDeployObjectEditorCompatTest.java',
             'src/test/java/com/cdp/codpattern/app/zombies/deploy/ZombiesPlayerSpawnRuntimeGameTestSupport.java',
@@ -306,6 +314,7 @@ tasks.register('syncZombiesDeployGameTestClasses', Sync) {
         dependsOn tasks.named('testClasses')
         from sourceSets.test.output.classesDirs
         include 'com/cdp/codpattern/app/zombies/deploy/**'
+        include 'com/cdp/codpattern/architecture/gametest/ModeSplitPacketCodecGameTests*'
         include 'com/cdp/codpattern/compat/fpsmatch/map/zombies/**'
         include 'com/cdp/codpattern/compat/fpsmatch/data/zombies/**'
         if (navigationLongRange || navigationRetarget || navigationShapes) {
@@ -496,23 +505,18 @@ tasks.register('auditNavigationComplexMspt') {
     }
 }
 
-def baselineTests = project.hasProperty('baselineGameTests')
-def baselineSha256 = '270c9c2499151e9486e51a025f6feed9781f83bf827a23d7d0165a6388937713'
-def baselineSha512 = '062a60d8fe95ae743243fe49b219aedb31f80ec9402f5f57db93b178d43f9ca34ad84f6e57fe9a3c07d0aaa05db59f9ab0786b1398c0c1ad2664d69969c45dc2'
-def baselineJar = file(findProperty('baselineJar') ?: '../outputs/deployment-api-qa/baseline/codpattern-0.11.0b.jar')
-if (baselineTests) {
-    if (gradle.startParameter.taskNames != ['runGameTestServer'])
-        throw new GradleException('The original host is only a GameTest fixture')
-    sourceSets.main.java.exclude '**/deploy/v2/**'
-    sourceSets.test.java.exclude '**/ZombiesDeploymentGameTests.java', '**/ZombiesEndTeleportGameTests.java'
-}
-def host = baselineTests ? baselineJar : file(findProperty('codpatternJar') ?: "../outputs/CDP-deployment-4437a57/candidate/codpattern-${codpattern_version}.jar")
+if (project.hasProperty('baselineGameTests') || project.hasProperty('baselineJar'))
+    throw new GradleException('Use the original checkout for baseline tests. This version requires unified deployment.')
+if (!findProperty('codpatternJar'))
+    throw new GradleException("Supply -PcodpatternJar=<CodPattern ${codpattern_version} distribution JAR>")
+def host = file(findProperty('codpatternJar'))
 if (!host.isFile()) throw new GradleException("Supply -PcodpatternJar=<CodPattern ${codpattern_version} distribution JAR>")
 new java.util.jar.JarFile(host).withCloseable { jar ->
     def attrs = jar.manifest?.mainAttributes
     if (attrs?.getValue('Specification-Title') != 'codpattern' ||
             attrs.getValue('Implementation-Version') != codpattern_version ||
-            (!baselineTests && !jar.getEntry('com/cdp/codpattern/app/match/deployment/api/DeploymentProvider.class')) ||
+            !jar.getEntry('com/cdp/codpattern/app/match/deployment/api/DeploymentProvider.class') ||
+            !jar.getEntry('com/cdp/codpattern/app/match/deployment/api/DeploymentContext.class') ||
             !jar.getEntry('META-INF/jarjar/metadata.json'))
         throw new GradleException("Expected the complete CodPattern ${codpattern_version} deployment distribution: ${host}")
 }
@@ -523,9 +527,9 @@ def hash = { algorithm ->
     }
     digest.digest().encodeHex().toString()
 }
-if (hash('SHA-256') != (baselineTests ? baselineSha256 : codpattern_sha256) || hash('SHA-512') != (baselineTests ? baselineSha512 : codpattern_sha512))
+if (hash('SHA-256') != codpattern_sha256 || hash('SHA-512') != codpattern_sha512)
     throw new GradleException("CodPattern distribution does not match the pinned SHA-256 and SHA-512: ${host}")
-def hostCoordinate = "${codpattern_version}-${baselineTests ? baselineSha256 : codpattern_sha256}"
+def hostCoordinate = "${codpattern_version}-${codpattern_sha256}"
 repositories {
     ivy {
         name = 'localCodPattern'
@@ -600,6 +604,42 @@ tasks.named('jar', Jar).configure {
         ])
     }
     finalizedBy 'reobfJar'
+}
+
+tasks.register('verifyZombiesDistribution') {
+    group = 'verification'
+    description = 'Audit the reobfuscated addon for deployment resources, provider ownership and test leakage.'
+    dependsOn 'reobfJar'
+    doLast {
+        File archive = tasks.named('jar', Jar).get().archiveFile.get().asFile
+        new java.util.jar.JarFile(archive).withCloseable { jar ->
+            Set<String> names = jar.entries().findAll { !it.directory }.collect { it.name }.toSet()
+            def base = 'com/cdp/codpattern/app/zombies/deploy/v2/'
+            def providers = ['ZombiesDeployment', 'ZombiesDeploymentModule', 'ZombiesEdit',
+                             'ZombiesFacilities', 'ZombiesFacilityComponent']
+            def required = providers.collect { base + it + '.class' } +
+                    ['zh_cn', 'zh_tw', 'en_us', 'ja_jp'].collect { 'assets/codpattern_zombies/lang/' + it + '.json' } +
+                    ['META-INF/mods.toml', 'com/cdp/codpattern/app/zombies/validation/ZombiesObjectOccupancy.class']
+            def missing = required.findAll { !names.contains(it) }
+            if (!missing.empty) throw new GradleException('Missing Zombies deployment entries: ' + missing)
+            def leaked = names.findAll { name ->
+                name.startsWith('com/cdp/codpattern/app/match/') || name.startsWith('com/tacz/') ||
+                        name.contains('gameteststructures/') || name.contains('/gametest/') ||
+                        name.contains('GameTests') || name.contains('CompatTest') || name.endsWith('.jar') ||
+                        name.contains('ZombiesWorkbench') || name.contains('ZombiesNativeEdits') ||
+                        name.contains('ZombiesBoundTool') || name.contains('ZombiesDeployTool') ||
+                        name.contains('ZombiesDeployPreview') || name.contains('ZombiesItemRegister') ||
+                        name.contains('zombies_deploy_tool')
+            }
+            if (!leaked.empty) throw new GradleException('Retired or non-distribution classes/resources: ' + leaked)
+            def toml = jar.getInputStream(jar.getEntry('META-INF/mods.toml')).getText('UTF-8')
+            if (!toml.contains('version="' + mod_version + '"') ||
+                    !toml.contains('versionRange="' + codpattern_version_range + '"'))
+                throw new GradleException('Zombies version or required host version was not expanded')
+            logger.lifecycle('Zombies package verified: ' + names.size() +
+                    ' entries, one V2 implementation, four locales, no test helpers or embedded host')
+        }
+    }
 }
 
 tasks.register('verifyNavigationAccessTransformerPackaging') {
@@ -852,22 +892,5 @@ tasks.register('runMainSourceIntegrationCompat', JavaExec) {
 }
 
 tasks.named('check').configure {
-    dependsOn 'runZombiesAddonPublicApiBoundaryCompat', 'runModeSplitPhase7BoundaryCompat', 'verifyNavigationAccessTransformerPackaging'
-}
-
-// Prove that the loader and the complete legacy implementation still link to the original host.
-tasks.register('compileZombiesBaseline', JavaCompile) {
-    group = 'verification'
-    def original = baselineJar
-    source = sourceSets.main.java.matching { exclude '**/deploy/v2/**' }
-    classpath = sourceSets.main.compileClasspath.filter { !it.name.startsWith('codpattern-') } + files(original)
-    destinationDirectory.set(layout.buildDirectory.dir('verification/baseline/classes'))
-    javaCompiler.set(project.javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(17) })
-    options.encoding = 'UTF-8'
-    doFirst {
-        def digest = { String algorithm -> java.security.MessageDigest.getInstance(algorithm).digest(original.bytes).encodeHex().toString() }
-        if (digest('SHA-256') != baselineSha256
-                || digest('SHA-512') != baselineSha512)
-            throw new GradleException('Unexpected original CodPattern jar')
-    }
+    dependsOn 'runZombiesAddonPublicApiBoundaryCompat', 'runModeSplitPhase7BoundaryCompat', 'verifyNavigationAccessTransformerPackaging', 'verifyZombiesDistribution'
 }

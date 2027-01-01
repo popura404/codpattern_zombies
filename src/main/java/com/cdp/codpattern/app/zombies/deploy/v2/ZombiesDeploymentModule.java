@@ -1,15 +1,13 @@
 package com.cdp.codpattern.app.zombies.deploy.v2;
 
 import com.cdp.codpattern.app.match.deployment.api.DeploymentProvider;
-import com.cdp.codpattern.app.zombies.ZombiesModeModule;
 
 import java.util.List;
 
-public final class ZombiesDeploymentModule extends ZombiesModeModule {
-    @Override public List<DeploymentProvider> deploymentProviders() { return List.of(ZombiesDeployment.INSTANCE); }
-    @Override public com.cdp.codpattern.app.zombies.deploy.ZombiesToolBridge deploymentTool() {
-        return ZombiesBoundTool.INSTANCE;
-    }
-    @Override public boolean openDeployment() { return ZombiesFacilityComponent.open(); }
-    @Override public void installClient() { ZombiesFacilityComponent.install(); }
+/** The sole provider for Zombies. Only the physical client installs its typed editor. */
+public final class ZombiesDeploymentModule {
+    private ZombiesDeploymentModule() {}
+
+    public static List<DeploymentProvider> providers() { return List.of(ZombiesDeployment.INSTANCE); }
+    public static void installClient() { ZombiesFacilityComponent.install(); }
 }

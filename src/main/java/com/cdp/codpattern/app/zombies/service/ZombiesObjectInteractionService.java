@@ -1098,8 +1098,10 @@ public final class ZombiesObjectInteractionService implements ModeInteractableOb
         Vec3 playerPos = player.position();
         if (clickedPos != null) {
             double maxDistanceSqr = MAX_INTERACTION_DISTANCE * MAX_INTERACTION_DISTANCE;
-            Optional<InteractionTarget> blockBarrierTarget = barrierBlockRuntimeService.cellAt(roomId, player.level(), clickedPos)
-                    .flatMap(cell -> barrierByObjectId(cell.objectId()))
+            var tracked = barrierBlockRuntimeService.cellAt(roomId, player.level(), clickedPos);
+            if (tracked.isPresent() && !barrierBlockRuntimeService.isActiveCell(player.level(), clickedPos))
+                return TargetLookup.failure(ZombiesErrorCode.OBJECT_NOT_FOUND, "", clickedPos);
+            Optional<InteractionTarget> blockBarrierTarget = tracked.flatMap(cell -> barrierByObjectId(cell.objectId()))
                     .map(barrier -> new InteractionTarget(
                             InteractionType.BARRIER,
                             ZombiesObjectStateStore.objectKey(barrier),
@@ -1144,6 +1146,11 @@ public final class ZombiesObjectInteractionService implements ModeInteractableOb
         List<InteractionTarget> candidates = new ArrayList<>();
         for (ZombiesBarrierData barrier : safeCollection(barriersSupplier)) {
             if (barrier != null && player.level().dimension().equals(barrier.dimension())) {
+                // Standalone interaction points need no physical wall. A tracked former wall cell
+                // must not become a purchase target via the exact-position or nearest fallback.
+                var point = barrier.interactionPos();
+                if (barrierBlockRuntimeService.cellAt(roomId,player.level(),point).isPresent()
+                        && !barrierBlockRuntimeService.isActiveCell(player.level(),point)) continue;
                 candidates.add(new InteractionTarget(
                         InteractionType.BARRIER,
                         ZombiesObjectStateStore.objectKey(barrier),

@@ -14,7 +14,8 @@ import com.phasetranscrystal.fpsmatch.core.data.save.FPSMDataManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraftforge.common.util.FakePlayerFactory;
+import com.cdp.codpattern.app.match.deployment.ToolSource;
+import com.cdp.codpattern.compat.fpsmatch.map.zombies.ZombiesWorkbench;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 import java.nio.file.Files;
@@ -30,10 +31,14 @@ public final class MapStorageGameTests {
         var core = FPSMCore.getInstance();
         var server = helper.getLevel().getServer();
         var storage = ServerMapStorage.get(server);
-        try {
-            var result = MapCreationService.instance().createMap(FakePlayerFactory.getMinecraft(helper.getLevel()),
-                    BuiltInGameModes.ZOMBIES, name, new BlockPos(-16, 0, -16), new BlockPos(16, 256, 16));
-            check(result.success(), "addon map creation failed: " + result.code());
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.KEY)) {
+            var center = helper.absolutePos(new BlockPos(0,9,0));
+            var first = center.offset(-16,0,-16);
+            var second = center.offset(16,60,16);
+            var bypass = MapCreationService.instance().createMap(editor.player,BuiltInGameModes.ZOMBIES,name,first,second);
+            check(!bypass.success() && "denied".equals(bypass.code()), "creation without a journal must be refused");
+            var created = editor.create(name,first,second);
+            check(created.mapName().equals(name), "addon map creation failed: " + created);
             ZombiesMap map = (ZombiesMap) core.getMapByTypeWithName(BuiltInGameModes.ZOMBIES, name).orElseThrow();
             var file = storage.paths().map("zombies", name).resolve("map.json");
             check(Files.isRegularFile(file), "map JSON must be inside save-local maps/zombies");
@@ -72,9 +77,9 @@ public final class MapStorageGameTests {
         var server = helper.getLevel().getServer();
         var storage = ServerMapStorage.get(server);
         String name = "builtin-storage-" + UUID.randomUUID().toString().substring(0, 8);
-        try {
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.MAIN_HAND)) {
             for (String mode : java.util.List.of(BuiltInGameModes.FRONTLINE, BuiltInGameModes.TEAM_DEATHMATCH)) {
-                var created = MapCreationService.instance().createMap(FakePlayerFactory.getMinecraft(helper.getLevel()),
+                var created = MapCreationService.instance().createMap(editor.player,
                         mode, name, new BlockPos(-16, 0, -16), new BlockPos(16, 256, 16));
                 check(created.success(), mode + " creation failed: " + created.code());
                 var map = created.map();

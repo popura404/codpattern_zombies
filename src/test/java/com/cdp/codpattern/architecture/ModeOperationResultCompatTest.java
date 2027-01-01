@@ -3,7 +3,8 @@ package com.cdp.codpattern.architecture;
 import com.cdp.codpattern.app.match.model.ModePlayerValue;
 import com.cdp.codpattern.app.match.model.result.ModeErrorCode;
 import com.cdp.codpattern.app.match.model.result.ModeOperationResult;
-import com.cdp.codpattern.app.zombies.deploy.ZombiesDeployServiceResult;
+import com.cdp.codpattern.app.match.deployment.api.DeploymentProblem;
+import com.cdp.codpattern.network.map.DeploymentDeltaWire;
 import com.cdp.codpattern.app.zombies.service.ZombiesErrorCode;
 import com.cdp.codpattern.app.zombies.service.ZombiesServiceResult;
 
@@ -51,27 +52,16 @@ public final class ModeOperationResultCompatTest {
     }
 
     private static void deployResultRoundTripPreservesIndependentMessagesAndOrderedArguments() {
-        ZombiesDeployServiceResult<String> first = ZombiesDeployServiceResult.success(
-                "snapshot",
-                "message.codpattern.zombies.deploy.map_created",
-                "alpha",
-                "beta");
-        ZombiesDeployServiceResult<String> second = ZombiesDeployServiceResult.success(
-                "snapshot",
-                "message.codpattern.zombies.deploy.selection_saved",
-                "alpha",
-                "beta");
-
-        ModeOperationResult<String> firstNeutral = first.toModeResult();
-        ModeOperationResult<String> secondNeutral = second.toModeResult();
-        require(firstNeutral.code().equals(secondNeutral.code()),
-                "the same code may intentionally have different presentation keys");
-        require(!firstNeutral.messageKey().equals(secondNeutral.messageKey()),
-                "message keys must remain independent from error codes");
-        require(firstNeutral.arguments().equals(List.of("alpha", "beta")),
-                "ordered translation arguments must preserve order");
-        require(first.equals(ZombiesDeployServiceResult.fromModeResult(firstNeutral)),
-                "deploy result should survive a lossless neutral round trip");
+        var first = new DeploymentProblem("invalid_target", "deployment.codpattern_zombies.zombies.error.invalid",
+                List.of("alpha", "beta"), DeploymentProblem.Severity.ERROR, "wall-1", "facing");
+        var second = new DeploymentProblem("invalid_target", "deployment.codpattern_zombies.zombies.error.occupied",
+                List.of("alpha", "beta"), DeploymentProblem.Severity.NOT_READY, "barrier-1", "areaFrom");
+        require(first.code().equals(second.code()), "one error code can carry different presentation keys");
+        require(!first.translationKey().equals(second.translationKey()), "translation keys are independent of error codes");
+        require(first.args().equals(List.of("alpha", "beta")), "preserve ordered translation arguments");
+        var both = List.of(first, second);
+        require(both.equals(DeploymentDeltaWire.problems(DeploymentDeltaWire.problems(both))),
+                "deployment problems must round-trip without dropping severity, field or arguments");
     }
 
     private static void incompatibleFacadeConversionsFailInsteadOfDroppingData() {
@@ -94,8 +84,8 @@ public final class ModeOperationResultCompatTest {
                 List.of(),
                 Optional.empty(),
                 "diagnostic");
-        requireThrows(() -> ZombiesDeployServiceResult.fromModeResult(serviceOnly),
-                "deploy facade should reject named or diagnostic fields it cannot represent");
+        requireThrows(() -> ZombiesServiceResult.fromModeResult(serviceOnly),
+                "service facade should reject a mixed presentation and diagnostic result");
     }
 
     private static void requireThrows(Runnable action, String message) {

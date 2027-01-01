@@ -21,24 +21,6 @@ import java.util.List;
 
 @Mod.EventBusSubscriber(modid = ZombiesAddonConstants.MOD_ID, bus = Mod.EventBusSubscriber.Bus.FORGE)
 public final class ZombiesServerLifecycleEventHandler {
-    @SubscribeEvent
-    public static void onDeparture(net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent event) {
-        if (event.getEntity() instanceof ServerPlayer p)
-            com.cdp.codpattern.app.zombies.deploy.ZombiesDeployToolService.instance().clear(p);
-    }
-
-    @SubscribeEvent
-    public static void onDimension(net.minecraftforge.event.entity.player.PlayerEvent.PlayerChangedDimensionEvent event) {
-        if (event.getEntity() instanceof ServerPlayer p)
-            com.cdp.codpattern.app.zombies.deploy.ZombiesDeployToolService.instance().clear(p);
-    }
-
-    @SubscribeEvent
-    public static void onClone(net.minecraftforge.event.entity.player.PlayerEvent.Clone event) {
-        if (event.getOriginal() instanceof ServerPlayer p)
-            com.cdp.codpattern.app.zombies.deploy.ZombiesDeployToolService.instance().clear(p);
-    }
-
     private ZombiesServerLifecycleEventHandler() {
     }
 

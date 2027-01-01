@@ -58,7 +58,7 @@ public final class ZombiesAddonCompatibilityCompatTest {
         String mainVersion = properties.getProperty("codpattern_version", "");
         String range = properties.getProperty("codpattern_version_range");
         require(new org.apache.maven.artifact.versioning.ComparableVersion(mainVersion)
-                        .compareTo(new org.apache.maven.artifact.versioning.ComparableVersion("0.9.11b")) >= 0
+                        .compareTo(new org.apache.maven.artifact.versioning.ComparableVersion("1.0.1")) >= 0
                         && ("[" + mainVersion + ",)").equals(range)
                         && packaged.contains("versionRange=\"" + range + "\""),
                 "main compatibility must start at the independently pinned published main version");
@@ -78,8 +78,10 @@ public final class ZombiesAddonCompatibilityCompatTest {
         require(addonEntry.contains("ZombiesAddonCompatibility.install(localVersion);")
                         && addonEntry.contains("ZombiesBootstrap.install(modEventBus);"),
                 "addon entry must install topology enforcement and ZombiesBootstrap");
-        require(zombiesBootstrap.contains("ZombiesNetworkPacketContributor.install();"),
-                "addon construction must install packet contributions");
+        require(zombiesBootstrap.contains("ModeModules.contribute(ZombiesModeModule.INSTANCE);")
+                        && !zombiesBootstrap.contains("ModeNetworkPacketContributions")
+                        && !zombiesBootstrap.contains("ZombiesNetworkPacketContributor"),
+                "addon construction must register the sole mode while leaving old packet slots reserved");
     }
 
     /** Optional cross-project source audit, invoked only by runMainSourceIntegrationCompat. */

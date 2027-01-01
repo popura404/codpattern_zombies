@@ -24,7 +24,7 @@ public final class ZombiesDeployRuntimeGameTests {
 
     @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 40, required = true)
     public static void issueTargets(GameTestHelper helper) {
-        run(helper, "com.cdp.codpattern.app.zombies.deploy.ZombiesDeployToolServiceIssueTargetCompatTest", "main");
+        run(helper, "com.cdp.codpattern.app.zombies.deploy.ZombiesDeploymentValidationCompatTest", "main");
     }
 
     @GameTest(template = "empty", batch = "zombies_deploy", timeoutTicks = 40, required = true)

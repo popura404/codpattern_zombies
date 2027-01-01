@@ -3,12 +3,10 @@ package com.cdp.codpattern.app.zombies.bootstrap;
 import com.cdp.codpattern.client.extension.ModeGuiOverlayContributor;
 import com.cdp.codpattern.client.extension.ModeHudReplacementPolicy;
 import com.cdp.codpattern.client.gui.overlay.zombies.ZombiesHudOverlay;
-import com.cdp.codpattern.client.runtime.ModeClientActionHandlers;
+import com.cdp.codpattern.app.zombies.deploy.v2.ZombiesDeploymentModule;
 import com.cdp.codpattern.client.runtime.ModeGuiOverlayContributors;
 import com.cdp.codpattern.client.runtime.ModeHudReplacementPolicies;
 import com.cdp.codpattern.client.zombies.ClientZombiesState;
-import com.cdp.codpattern.client.zombies.ZombiesDeployClientActionHandler;
-import com.phasetranscrystal.fpsmatch.common.packet.zombies.OpenZombiesDeployToolScreenS2CPacket;
 import net.minecraftforge.client.event.RegisterGuiOverlaysEvent;
 
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -24,10 +22,7 @@ public final class ZombiesClientBootstrap {
         if (!INSTALLED.compareAndSet(false, true)) {
             return;
         }
-        com.cdp.codpattern.app.zombies.ZombiesModeModule.INSTANCE.installClient();
-        ModeClientActionHandlers.register(
-                OpenZombiesDeployToolScreenS2CPacket.CLIENT_ACTION_ID,
-                ZombiesDeployClientActionHandler::handle);
+        ZombiesDeploymentModule.installClient();
         ModeGuiOverlayContributors.register(new ModeGuiOverlayContributor() {
             @Override
             public String id() {

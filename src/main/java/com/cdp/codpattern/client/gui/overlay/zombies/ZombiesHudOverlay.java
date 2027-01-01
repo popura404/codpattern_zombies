@@ -120,7 +120,6 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
 
     @Override
     public void render(ForgeGui gui, GuiGraphics graphics, float partialTick, int screenWidth, int screenHeight) {
-        ZombiesDeploySessionOverlay.render(graphics, Minecraft.getInstance().font, screenWidth, screenHeight);
         if (!ClientZombiesState.shouldRenderHud()) {
             return;
         }
@@ -840,7 +839,7 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
         if ((payload.contains("barrierGroupConfigured") && !payload.getBoolean("barrierGroupConfigured"))
                 || !payload.getBoolean(ZombiesObjectStateKeys.PAYLOAD_ENABLED)) {
             return Optional.of(disabledPrompt(Component.translatable(
-                    "gui.codpattern.zombies.deploy.barrier_rules.unconfigured").getString()));
+                    "gui.codpattern.zombies.barrier_rules.unconfigured").getString()));
         }
         String price = Component.translatable("hud.codpattern.zombies.barrier.entry_price", target,
                 Math.max(0, payload.getInt(ZombiesObjectStateKeys.PAYLOAD_COST))).getString();

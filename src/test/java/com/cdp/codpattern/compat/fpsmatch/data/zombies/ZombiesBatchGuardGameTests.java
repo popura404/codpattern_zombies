@@ -23,20 +23,20 @@ public final class ZombiesBatchGuardGameTests {
     public static final class Candidate {
         @GameTest(template = "empty", batch = "zombies_batch_guard", timeoutTicks = 200)
         public static void candidatePreservesExternalExit(GameTestHelper helper) throws Exception {
-            verify(helper, true);
+            verify(helper, "\n\t");
         }
     }
 
     @GameTestHolder("codpattern")
     @PrefixGameTestTemplate(false)
-    public static final class Legacy {
+    public static final class DefaultGroup {
         @GameTest(template = "empty", batch = "zombies_batch_guard", timeoutTicks = 200)
-        public static void originalPreservesExternalExit(GameTestHelper helper) throws Exception {
-            verify(helper, false);
+        public static void batchSavesPreserveExternalExitBytes(GameTestHelper helper) throws Exception {
+            verify(helper, " ");
         }
     }
 
-    private static void verify(GameTestHelper helper, boolean exactBytes) throws Exception {
+    private static void verify(GameTestHelper helper, String indentation) throws Exception {
         var level = helper.getLevel();
         var core = FPSMCore.getInstance();
         var manager = core.getFPSMDataManager();
@@ -64,11 +64,11 @@ public final class ZombiesBatchGuardGameTests {
             var exit = explicit.getAsJsonObject("endtp");
             helper.assertTrue(exit.get("Position").equals(JsonParser.parseString("[1,4,7]"))
                     && "keep".equals(exit.get("external").getAsString()), "single saves must still update opaque exits");
-            String formatted = " " + explicit + "\n";
+            String formatted = indentation + explicit + "\n";
             Files.writeString(file, formatted);
             helper.assertTrue(manager.saveAll().failures().stream().noneMatch(f -> name.equals(f.map())),
                     "matching definitions should pass batch verification");
-            if (exactBytes) helper.assertTrue(formatted.equals(Files.readString(file)),
+            helper.assertTrue(formatted.equals(Files.readString(file)),
                     "candidate should skip rewriting a matching disk definition");
             helper.succeed();
         } finally {

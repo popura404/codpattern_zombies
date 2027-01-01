@@ -9,8 +9,6 @@ import com.cdp.codpattern.app.match.management.EndTeleportService;
 import com.cdp.codpattern.app.match.management.MapManagementService;
 import com.cdp.codpattern.app.match.model.RoomId;
 import com.cdp.codpattern.app.match.runtime.termination.RoomTerminationService;
-import com.cdp.codpattern.app.zombies.bootstrap.ZombiesItemRegister;
-import com.phasetranscrystal.fpsmatch.common.service.MapCreationService;
 import com.cdp.codpattern.compat.fpsmatch.data.CodMapPersistence;
 import com.cdp.codpattern.compat.fpsmatch.data.zombies.ZombiesMapData;
 import com.cdp.codpattern.config.storage.ServerMapStorage;
@@ -26,8 +24,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.gametest.GameTestHolder;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
 
@@ -51,7 +47,9 @@ public final class ZombiesEndTeleportGameTests {
         var first = new SpawnPointData(helper.getLevel().dimension(), new BlockPos(12, 70, -4), 45, 0);
         var second = new SpawnPointData(helper.getLevel().dimension(), new BlockPos(20, 72, -8), 90, 0);
         String prefix = "z-endtp-" + UUID.randomUUID().toString().substring(0, 8);
-        try {
+        ZombiesTestPlayers.online(admin,true);
+        ZombiesTestPlayers.online(denied,true);
+        try (var editor = new ZombiesWorkbench(helper,ToolSource.MAIN_HAND)) {
             Files.deleteIfExists(defaultsFile);
             var unset = new ZombiesMap(helper.getLevel(), prefix + "-unset", new AreaData(BlockPos.ZERO, new BlockPos(4, 4, 4)));
             maps.add(unset);
@@ -64,11 +62,8 @@ public final class ZombiesEndTeleportGameTests {
             EndTeleportService.save(admin, null, EndTeleportService.read(admin, null).revision(), first);
             helper.assertTrue(unset.matchEndTeleportPoint().isEmpty(), "changing defaults does not change existing maps");
 
-            var deploy = new ItemStack(ZombiesItemRegister.ZOMBIES_DEPLOY_TOOL.get());
-            admin.setItemInHand(InteractionHand.MAIN_HAND, deploy);
-            var created = MapCreationService.instance().createMap(admin, "zombies",
-                    prefix + "-tool", BlockPos.ZERO, new BlockPos(4, 4, 4));
-            helper.assertTrue(created.success(), "Zombies deployment succeeds: " + created.code());
+            var a = helper.absolutePos(new BlockPos(0, 4, 0));
+            editor.create(prefix + "-tool", a, a.offset(3,3,3));
             var toolMap = (ZombiesMap) core.getMapByTypeWithName("zombies", prefix + "-tool").orElseThrow();
             maps.add(toolMap);
             helper.assertTrue(toolMap.matchEndTeleportPoint().orElseThrow().equals(first), "deployment copies saved global default");
@@ -76,9 +71,7 @@ public final class ZombiesEndTeleportGameTests {
             helper.assertTrue(toolMap.matchEndTeleportPoint().orElseThrow().equals(first), "later defaults do not overwrite maps");
 
             var source = server.createCommandSourceStack().withPermission(4);
-            var createdWithLatestDefault = MapCreationService.instance().createMap(admin, "zombies",
-                    prefix + "-latest-default", BlockPos.ZERO, new BlockPos(4, 4, 4));
-            helper.assertTrue(createdWithLatestDefault.success(), "second Zombies deployment succeeds: " + createdWithLatestDefault.code());
+            editor.create(prefix + "-latest-default", a, a.offset(3,3,3));
             var latestDefaultMap = (ZombiesMap) core.getMapByTypeWithName("zombies", prefix + "-latest-default").orElseThrow();
             maps.add(latestDefaultMap);
             helper.assertTrue(latestDefaultMap.matchEndTeleportPoint().orElseThrow().equals(second), "deployment copies latest default");
@@ -90,6 +83,10 @@ public final class ZombiesEndTeleportGameTests {
             helper.assertTrue(request.process(admin).code() == MapAdminResponsePacket.Code.DENIED, "missing management grant");
             DeploymentSessionService.receive(admin, new MapToolRequest(MapToolRequest.Action.OPEN,
                     UUID.randomUUID(), 1, ToolKind.MANAGEMENT, ToolSource.KEY, null));
+            helper.assertTrue(request.process(admin).code() == MapAdminResponsePacket.Code.DENIED,
+                    "unrelated management window cannot write");
+            request = MapAdminRequestPacket.teleport(MapAdminRequestPacket.Operation.SAVE_END_POINT,
+                    DeploymentSessionService.authorizedSession(admin), 2, room, before.revision(), MapAdminData.EndPoint.from(first));
             var result = request.process(admin);
             helper.assertTrue(result.code() == MapAdminResponsePacket.Code.OK, "GUI request saves Zombies end point: " + result.result());
             helper.assertTrue(request.process(admin).equals(result), "duplicate request is idempotent");
@@ -99,6 +96,16 @@ public final class ZombiesEndTeleportGameTests {
             var saved = ZombiesMapData.MapData.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString(Files.readString(file))).result().orElseThrow();
             helper.assertTrue(saved.endtp().orElseThrow().equals(first), "Zombies codec reloads persisted end point");
 
+            var token = DeploymentSessionService.authorizedSession(admin);
+            var clear = MapAdminRequestPacket.clearEndPoint(token, 3, room, MapManagementService.revision(server, room));
+            helper.assertTrue(clear.process(admin).code() == MapAdminResponsePacket.Code.OK
+                    && unset.matchEndTeleportPoint().isEmpty()
+                    && ZombiesMapData.MapData.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString(Files.readString(file)))
+                        .result().orElseThrow().endtp().isEmpty(), "single-map clearing updates disk and runtime");
+            var restore = MapAdminRequestPacket.teleport(MapAdminRequestPacket.Operation.SAVE_END_POINT,
+                    token, 4, room, MapManagementService.revision(server, room), MapAdminData.EndPoint.from(first));
+            helper.assertTrue(restore.process(admin).code() == MapAdminResponsePacket.Code.OK
+                    && unset.matchEndTeleportPoint().orElseThrow().equals(first),"restored point for force end");
             var termination = RoomTerminationService.get(server);
             termination.begin(room, java.util.List.of(), first);
             helper.assertTrue(!EndTeleportService.read(admin, room).editable(), "active room blocks end-point editing");
@@ -109,6 +116,9 @@ public final class ZombiesEndTeleportGameTests {
             helper.assertTrue(unset.matchEndTeleportPoint().orElseThrow().getPosition().equals(new BlockPos(30, 74, -10)), "batch command includes Zombies");
             helper.succeed();
         } finally {
+            DeploymentSessionService.logout(new net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent(admin));
+            ZombiesTestPlayers.online(admin,false);
+            ZombiesTestPlayers.online(denied,false);
             for (var map : maps) {
                 core.unregisterMap(map);
                 map.getMapTeams().retireCreatedScoreboardTeams();

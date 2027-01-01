@@ -7,18 +7,15 @@ import com.cdp.codpattern.client.gui.overlay.TdmHudOverlay;
 import com.cdp.codpattern.client.zombies.ClientZombiesState;
 import com.cdp.codpattern.compat.tacz.client.TaczClientApi;
 import com.cdp.codpattern.zombiesaddon.ZombiesAddonConstants;
-import com.mojang.logging.LogUtils;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 
-import java.lang.reflect.Method;
 import java.util.List;
 
 /** The host owns terrain, session identity and slot rendering. Do not publish entity contacts. */
@@ -28,7 +25,6 @@ public final class ZombiesLiveHud {
             ZombiesAddonConstants.MOD_ID, "arena");
     private static MinimapClient.Session displayed;
     private static String geometry;
-    private static Method slots = findSlots();
 
     private ZombiesLiveHud() {}
 
@@ -64,27 +60,10 @@ public final class ZombiesLiveHud {
         }
     }
 
-    private static Method findSlots() {
-        try {
-            return TdmHudOverlay.class.getMethod("renderSharedThrowableSlots",
-                    GuiGraphics.class, Font.class, int.class, int.class);
-        } catch (NoSuchMethodException legacy) {
-            // Original 0.11.0b predates the public slot entry point.
-            try {
-                var method = Class.forName("com.cdp.codpattern.client.gui.overlay.TdmEquipmentHud")
-                        .getDeclaredMethod("drawThrowables", GuiGraphics.class, Font.class, LocalPlayer.class, int.class);
-                if (method.trySetAccessible()) return method;
-            } catch (ReflectiveOperationException | SecurityException unavailable) {
-                LogUtils.getLogger().warn("Zombies legacy throwable renderer unavailable", unavailable);
-            }
-            return null;
-        }
-    }
-
     static void renderThrowables(GuiGraphics graphics, Font font, int width, int height,
                                  List<ZombiesSodaHudLayout.Bounds> occupied) {
         var player = Minecraft.getInstance().player;
-        if (slots == null || player == null || player.isSpectator()) return;
+        if (player == null || player.isSpectator()) return;
         if (!switch (ClientZombiesState.phaseKey()) {
             case "OPENING_COUNTDOWN", "INTERMISSION", "WAVE_ACTIVE" -> true;
             default -> false;
@@ -104,17 +83,8 @@ public final class ZombiesLiveHud {
         graphics.pose().pushPose();
         try {
             graphics.pose().translate(0, shift, 0);
-            if (slots.getDeclaringClass() == TdmHudOverlay.class) {
-                slots.invoke(TdmHudOverlay.INSTANCE, graphics, font, width, height);
-            } else {
-                graphics.pose().translate(right - 378 * scale, bottom, 0);
-                graphics.pose().scale(scale, scale, 1);
-                slots.invoke(null, graphics, font, player, 0);
-            }
+            TdmHudOverlay.INSTANCE.renderSharedThrowableSlots(graphics, font, width, height);
             occupied.add(new ZombiesSodaHudLayout.Bounds(left, top + shift, right, bottom + shift));
-        } catch (ReflectiveOperationException error) {
-            slots = null;
-            LogUtils.getLogger().warn("Zombies throwable renderer disabled after failure", error);
         } finally {
             graphics.pose().popPose();
         }

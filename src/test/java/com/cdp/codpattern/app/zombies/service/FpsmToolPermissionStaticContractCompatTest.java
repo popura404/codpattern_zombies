@@ -29,9 +29,12 @@ public final class FpsmToolPermissionStaticContractCompatTest {
     }
 
     public static void main(String[] args) throws IOException {
-        assertZombiesActionPacketGate();
-        assertToolMethodGate(ZOMBIES_DEPLOY_TOOL, "zombies deploy tool");
-        assertZombiesPreviewTickGate();
+        for (Path retired : new Path[]{ZOMBIES_DEPLOY_TOOL,ZOMBIES_DEPLOY_ACTION_PACKET,ZOMBIES_PREVIEW_CONTRIBUTOR})
+            if (Files.exists(retired)) throw new AssertionError("private permission entry " + retired);
+        var mode = Files.readString(Path.of("src/main/java/com/cdp/codpattern/app/zombies/ZombiesModeModule.java"));
+        requireContains(mode,"ZombiesDeploymentModule.providers()","one host-authorized provider");
+        if (mode.contains("networkPacketContributors") || mode.contains("heldToolPreviewContributors"))
+            throw new AssertionError("duplicate addon entry point");
 
         System.out.println("PASS FPSM tool permission static contract compat");
     }
@@ -78,13 +81,6 @@ public final class FpsmToolPermissionStaticContractCompatTest {
             throw new AssertionError("old index cannot mutate a deployment revision");
     }
 
-    private static void assertZombiesActionPacketGate() throws IOException {
-        String zombiesPacket = Files.readString(ZOMBIES_DEPLOY_ACTION_PACKET);
-        assertPacketHandleGate(zombiesPacket, "zombies deploy action packet");
-        requireOccurrencesAtLeast(zombiesPacket, "ToolAccessHelper.ensureAdminAccess(player)", 2,
-                "zombies deploy screen send and action handling must both require op level 2");
-    }
-
     private static void assertPacketHandleGate(Path path, String label) throws IOException {
         assertPacketHandleGate(Files.readString(path), label);
     }
@@ -119,22 +115,12 @@ public final class FpsmToolPermissionStaticContractCompatTest {
     }
 
     private static void assertMainPreviewTickGate(Path mainSourceRoot) throws IOException {
-        String events = Files.readString(mainSourceRoot.resolve(FPSM_EVENTS));
-        String tdmModeModule = Files.readString(mainSourceRoot.resolve(TDM_MODE_MODULE));
-        requireContains(events, "ToolAccessHelper.hasAdminAccess(player)",
-                "tool preview tick must be gated behind op level 2");
-        requireContains(events, "ModeHeldToolPreviewContributors.route(player, stack",
-                "tool preview tick must route through installed preview contributors");
-        requireContains(tdmModeModule, "MapCreatorTool.clearHeldPreview(player)",
-                "map creator preview must clear for non-op players");
-        requireContains(tdmModeModule, "SpawnPointTool.clearHeldPreview(player)",
-                "spawn point preview must clear for non-op players");
-    }
-
-    private static void assertZombiesPreviewTickGate() throws IOException {
-        String zombiesContributor = Files.readString(ZOMBIES_PREVIEW_CONTRIBUTOR);
-        requireContains(zombiesContributor, "ZombiesDeployTool.clearHeldPreview(player)",
-                "zombies deploy preview must clear for non-op players");
+        String service = Files.readString(mainSourceRoot.resolve(
+                "src/main/java/com/cdp/codpattern/app/match/deployment/DeploymentSessionService.java"));
+        requireContains(service,"!ToolAccessHelper.hasAdminAccess(player)","opening requires administrator permissions");
+        requireContains(service,"return Reason.PERMISSION","sessions expire on lost permissions");
+        requireContains(service,"return Reason.ITEM","sessions expire when the item changes");
+        requireContains(service,"return Reason.DIMENSION","sessions expire on dimension change");
     }
 
     private static void assertPermissionMessageLocalized(Path mainSourceRoot) throws IOException {
